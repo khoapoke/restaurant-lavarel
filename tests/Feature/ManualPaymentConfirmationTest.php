@@ -216,5 +216,84 @@ class ManualPaymentConfirmationTest extends TestCase
 
         $response->assertStatus(400);
     }
+
+    /**
+     * Test CASH order also requires manual payment confirmation before completion.
+     */
+    public function test_cash_order_requires_manual_payment_confirmation_before_completing(): void
+    {
+        [$customer] = $this->createCustomerUser();
+        [$staff, $staffToken] = $this->createStaffUser();
+
+        $order = Order::create([
+            'ngay_dat_hang' => now(),
+            'tong_tien' => 140000,
+            'trang_thai' => OrderStatus::DELIVERING,
+            'dia_chi_giao_hang' => '[DELIVERY] Nguyễn Văn A - 0909123456 | Quận 1',
+            'ma_tai_khoan' => $customer->ma_tai_khoan,
+        ]);
+
+        $payment = Payment::create([
+            'so_tien' => 140000,
+            'phuong_thuc' => PaymentMethod::CASH,
+            'trang_thai' => PaymentStatus::UNPAID,
+            'ma_don_hang' => $order->ma_don_hang,
+        ]);
+
+        // 1. Attempting to complete before confirming cash payment is blocked (400)
+        $this->withHeader('Authorization', "Bearer {$staffToken}")
+            ->patchJson("/api/v1/admin/orders/{$order->ma_don_hang}/status", [
+                'targetStatus' => 'COMPLETED',
+            ])
+            ->assertStatus(400)
+            ->assertJsonPath('success', false);
+
+        // 2. Staff manually confirms cash received
+        $this->withHeader('Authorization', "Bearer {$staffToken}")
+            ->postJson("/api/v1/admin/orders/{$order->ma_don_hang}/confirm-payment", [
+                'note' => 'Đã thu đủ tiền mặt từ shipper',
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.paymentStatus', 'PAID');
+
+        // 3. Completing order now succeeds
+        $this->withHeader('Authorization', "Bearer {$staffToken}")
+            ->patchJson("/api/v1/admin/orders/{$order->ma_don_hang}/status", [
+                'targetStatus' => 'COMPLETED',
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.currentStatus', 'COMPLETED');
+
+        $this->assertEquals(PaymentStatus::PAID, $payment->fresh()->trang_thai);
+        $this->assertEquals(OrderStatus::COMPLETED, $order->fresh()->trang_thai);
+    }
+
+    /**
+     * Test generating QR keeps fixed expiry via cache without polluting callback logs.
+     */
+    public function test_generating_qr_keeps_fixed_expiry_and_does_not_pollute_callback_logs(): void
+    {
+        [$customer, $custToken] = $this->createCustomerUser();
+        [$staff, $staffToken] = $this->createStaffUser();
+        [$order, $payment] = $this->createTestOrder($customer, 210000);
+
+        $firstQr = $this->withHeader('Authorization', "Bearer {$custToken}")
+            ->postJson("/api/v1/customer/payments/{$order->ma_don_hang}/qr");
+        $firstQr->assertStatus(200);
+        $firstExpiry = $firstQr->json('data.expiresAt');
+
+        $secondQr = $this->withHeader('Authorization', "Bearer {$custToken}")
+            ->postJson("/api/v1/customer/payments/{$order->ma_don_hang}/qr");
+        $secondQr->assertStatus(200);
+        $this->assertEquals($firstExpiry, $secondQr->json('data.expiresAt'));
+
+        // log_callback must remain null until an actual confirmation or webhook arrives
+        $this->assertNull($payment->fresh()->log_callback);
+
+        $logsRes = $this->withHeader('Authorization', "Bearer {$staffToken}")
+            ->getJson('/api/v1/admin/payments/callback-logs');
+        $logsRes->assertStatus(200)
+            ->assertJsonCount(0, 'data.items');
+    }
 }
 

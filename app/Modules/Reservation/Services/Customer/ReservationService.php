@@ -58,6 +58,11 @@ class ReservationService
     public function findAvailableTables(string $date, string $time, int $guestCount): Collection
     {
         $reservationTime = Carbon::createFromFormat('Y-m-d H:i', "{$date} {$time}");
+
+        if (now()->diffInMinutes($reservationTime, false) < 30) {
+            throw new HttpException(400, 'Khung giờ bạn chọn đã qua hoặc quá sát giờ hiện tại (cần đặt trước tối thiểu 30 phút).');
+        }
+
         $startTime = $reservationTime->copy()->subMinutes(119);
         $endTime = $reservationTime->copy()->addMinutes(119);
 

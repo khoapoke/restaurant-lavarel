@@ -409,6 +409,22 @@ Tài liệu này lưu trữ các quyết định về kiến trúc, cấu trúc 
     - Bếp cập nhật trạng thái món: `PUT /api/v1/kitchen/orders/{orderId}/items/{dishId}/status` (Staff/Admin).
     - Phục vụ đổi trạng thái món sang đã dọn: `PUT /api/v1/kitchen/orders/{orderId}/items/{dishId}/serve` (Staff/Admin).
 
+## ADR-028: Thống Nhất Quy Trình Xác Nhận Thanh Toán Thủ Công Toàn Hệ Thống & Tách `qr_expires_at` Khỏi `log_callback`
+- **Ngày quyết định:** 2026-11-23
+- **Bối cảnh:**
+  - Do chưa đăng ký cổng webhook tự động bên thứ ba (SePay/PayOS), toàn bộ thanh toán trong hệ thống (cả Tiền mặt `CASH`, Chuyển khoản `BANK_TRANSFER_QR`, đơn Online `DELIVERY`/`PICKUP`, đơn Tại bàn `DINE_IN` và đặt cọc bàn) cần quy về **1 quy tắc thống nhất duy nhất**: Thu ngân / Nhân viên / Admin kiểm tra thực tế (tiền mặt hoặc biến động số dư ngân hàng) rồi chủ động bấm xác nhận đã nhận tiền (`PAID`).
+  - Ngoài ra, việc lưu mốc hết hạn mã QR (`qr_expires_at`) vào cột `THANH_TOAN.log_callback` trước đây làm nhiễu API `GET /api/v1/admin/payments/callback-logs` (`PAY-07`) với các giao dịch `UNPAID`.
+- **Quyết định kỹ thuật:**
+  - **Backend ([Admin\OrderService.php](../../app/Modules/Order/Services/Admin/OrderService.php)):**
+    - `updateStatus(..., COMPLETED)`: Loại bỏ nhánh tự động ép `PAID` cho `CASH` và `DINE_IN`. Mọi đơn có `tong_tien > 0` đều bắt buộc `Payment.trang_thai === PAID` mới cho hoàn tất (ngược lại trả `HTTP 400`).
+    - `confirmPayment()`: Chặn xác nhận cho đơn đã `CANCELLED` hoặc giao dịch đã `REFUNDED`, đồng bộ `Payment.so_tien = Order.tong_tien` trước khi lưu.
+  - **Backend ([Customer\PaymentService.php](../../app/Modules/Payment/Services/Customer/PaymentService.php)):**
+    - Lưu mốc `expiresAt` của mã VietQR vào Cache (`payment:qr_expires:{paymentId}`, TTL 24 giờ, có fallback `try/catch`) thay vì ghi vào `THANH_TOAN.log_callback`.
+  - **Frontend (`restaurant/fe` — Quản lý Đơn hàng):**
+    - Mở nút **Xác nhận đã nhận tiền** và chặn bấm **Hoàn tất** khi chưa `PAID` đồng nhất cho mọi đơn `totalAmount > 0` (kể cả `CASH`, `BANK_TRANSFER_QR`, `DELIVERY`, `PICKUP`, `DINE_IN`) tại `AdminOrderTable.jsx`, `AdminOrderDetailModal.jsx`, `AdminOrdersPage.jsx`, `AdminManualPaymentModal.jsx`.
+  - **Kiểm thử tự động:** Cập nhật `DineInAndKitchenTest.php` và bổ sung 2 test mới trong `ManualPaymentConfirmationTest.php`, đạt **59/59 tests PASS** + `vite build` xanh 100%.
+
+
 
 
 

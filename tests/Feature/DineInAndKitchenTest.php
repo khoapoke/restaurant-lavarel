@@ -298,7 +298,25 @@ class DineInAndKitchenTest extends TestCase
                 'status' => 'READY',
             ]);
 
-        // Cash payment and complete order
+        // Cannot complete dine-in order before staff confirms payment
+        $blockedCompleteRes = $this->withHeader('Authorization', "Bearer {$staffToken}")
+            ->patchJson("/api/v1/admin/orders/{$orderId}/status", [
+                'targetStatus' => 'COMPLETED',
+            ]);
+
+        $blockedCompleteRes->assertStatus(400)
+            ->assertJsonPath('success', false);
+
+        // Staff manually confirms payment received (cash or QR)
+        $confirmPayRes = $this->withHeader('Authorization', "Bearer {$staffToken}")
+            ->postJson("/api/v1/admin/orders/{$orderId}/confirm-payment", [
+                'note' => 'Khách thanh toán tiền mặt tại bàn',
+            ]);
+
+        $confirmPayRes->assertStatus(200)
+            ->assertJsonPath('data.paymentStatus', 'PAID');
+
+        // Complete order after payment confirmed
         $completeRes = $this->withHeader('Authorization', "Bearer {$staffToken}")
             ->patchJson("/api/v1/admin/orders/{$orderId}/status", [
                 'targetStatus' => 'COMPLETED',

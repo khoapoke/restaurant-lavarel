@@ -276,9 +276,30 @@ class PaymentService
         $qrImageUrl = "https://img.vietqr.io/image/{$bankBin}-{$accountNo}-{$template}.png?amount="
             . ((int) $amount) . '&addInfo=' . urlencode($transferContent);
 
-        $expiresAt = ($isRetry || !$order->ngay_dat_hang)
-            ? now()->addMinutes(15)->toIso8601String()
-            : $order->ngay_dat_hang->copy()->addMinutes(15)->toIso8601String();
+        // Lưu mốc hết hạn QR cố định vào Cache (tránh ghi đè/nhiễu cột THANH_TOAN.log_callback của PAY-07)
+        $cacheKey = "payment:qr_expires:{$payment->ma_thanh_toan}";
+        $expiresAt = null;
+
+        try {
+            if ($isRetry) {
+                $expiresAt = now()->addMinutes(15)->toIso8601String();
+                \Illuminate\Support\Facades\Cache::put($cacheKey, $expiresAt, now()->addHours(24));
+            } else {
+                $cachedExpiry = \Illuminate\Support\Facades\Cache::get($cacheKey);
+                if (!empty($cachedExpiry)) {
+                    $expiresAt = (string) $cachedExpiry;
+                } else {
+                    $expiresAt = $order->ngay_dat_hang
+                        ? $order->ngay_dat_hang->copy()->addMinutes(15)->toIso8601String()
+                        : now()->addMinutes(15)->toIso8601String();
+                    \Illuminate\Support\Facades\Cache::put($cacheKey, $expiresAt, now()->addHours(24));
+                }
+            }
+        } catch (\Throwable $e) {
+            $expiresAt = ($isRetry || !$order->ngay_dat_hang)
+                ? now()->addMinutes(15)->toIso8601String()
+                : $order->ngay_dat_hang->copy()->addMinutes(15)->toIso8601String();
+        }
 
         $pMethod = $payment->phuong_thuc instanceof PaymentMethod
             ? $payment->phuong_thuc->name

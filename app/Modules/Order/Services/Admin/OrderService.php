@@ -140,33 +140,28 @@ class OrderService
             throw new HttpException(400, "Invalid status transition from {$currentStatus->name} to {$targetStatus->name}");
         }
 
-        // ORD-11: Payment synchronization when completing order
+        // ORD-11: Thống nhất 1 quy tắc thủ công duy nhất cho mọi phương thức (CASH, QR, Online & Dine-in)
+        // Bắt buộc Thu ngân / Admin / Staff phải bấm xác nhận đã nhận tiền (PAID) trước khi hoàn tất đơn có giá trị > 0đ
         if ($targetStatus === OrderStatus::COMPLETED) {
             $payment = $order->payment;
-            if ($payment) {
-                $pMethod = $payment->phuong_thuc instanceof PaymentMethod
-                    ? $payment->phuong_thuc
-                    : PaymentMethod::tryFrom($payment->phuong_thuc);
+            $orderTotal = (float) $order->tong_tien;
 
-                $pStatus = $payment->trang_thai instanceof PaymentStatus
+            if ($orderTotal > 0) {
+                $pStatus = $payment?->trang_thai instanceof PaymentStatus
                     ? $payment->trang_thai
-                    : PaymentStatus::tryFrom($payment->trang_thai);
+                    : ($payment ? PaymentStatus::tryFrom((string) $payment->trang_thai) : null);
 
-                $payment->so_tien = (float) $order->tong_tien;
-                if ($pMethod === PaymentMethod::CASH || $order->ma_ban) {
-                    $payment->trang_thai = PaymentStatus::PAID;
-                    $payment->save();
-                } elseif ($pMethod === PaymentMethod::BANK_TRANSFER_QR && $pStatus === PaymentStatus::UNPAID) {
-                    throw new HttpException(400, 'Đơn hàng chuyển khoản QR chưa được xác nhận thanh toán thành công');
+                if (!$payment || $pStatus !== PaymentStatus::PAID) {
+                    throw new HttpException(
+                        400,
+                        'Đơn hàng chưa được xác nhận thanh toán. Vui lòng kiểm tra và xác nhận đã nhận tiền trước khi hoàn tất đơn.'
+                    );
                 }
-            } else {
-                \App\Modules\Payment\Models\Payment::create([
-                    'so_tien' => (float) $order->tong_tien,
-                    'phuong_thuc' => PaymentMethod::CASH,
-                    'trang_thai' => PaymentStatus::PAID,
-                    'ma_don_hang' => $order->ma_don_hang,
-                    'ma_giao_dich' => ($order->ma_ban ? 'DINEIN-' : 'CASH-') . $order->ma_don_hang,
-                ]);
+
+                if (abs((float) $payment->so_tien - $orderTotal) >= 0.01) {
+                    $payment->so_tien = $orderTotal;
+                    $payment->save();
+                }
             }
         }
 
@@ -335,16 +330,25 @@ class OrderService
             throw new HttpException(404, 'Order not found');
         }
 
+        if ($order->trang_thai === OrderStatus::CANCELLED) {
+            throw new HttpException(400, 'Không thể xác nhận thanh toán cho đơn hàng đã hủy.');
+        }
+
         $payment = $order->payment;
+        if ($payment && $payment->trang_thai === PaymentStatus::REFUNDED) {
+            throw new HttpException(400, 'Cannot confirm a refunded payment');
+        }
+
         if (!$payment) {
             $payment = \App\Modules\Payment\Models\Payment::create([
-                'so_tien' => $order->tong_tien,
-                'phuong_thuc' => PaymentMethod::BANK_TRANSFER_QR,
+                'so_tien' => (float) $order->tong_tien,
+                'phuong_thuc' => $order->ma_ban ? PaymentMethod::CASH : PaymentMethod::BANK_TRANSFER_QR,
                 'trang_thai' => PaymentStatus::PAID,
                 'ma_don_hang' => $order->ma_don_hang,
                 'ma_giao_dich' => 'MANUAL-' . strtoupper(uniqid()),
             ]);
         } else {
+            $payment->so_tien = (float) $order->tong_tien;
             $payment->trang_thai = PaymentStatus::PAID;
             if (empty($payment->ma_giao_dich)) {
                 $payment->ma_giao_dich = 'MANUAL-' . strtoupper(uniqid());
