@@ -2,8 +2,8 @@
 # Backend Service: Restaurant Management & Online Food Ordering
 
 > **Dành riêng cho Kỹ sư phần mềm, Backend Developers và Người đánh giá kỹ thuật (Technical Reviewers)**  
-> **Kiến trúc:** Pure RESTful API | Modular Monolith | Layered Architecture (Controller - FormRequest - Service L3 - Model - Resource)  
-> **Framework & Runtime:** Laravel 11.x | PHP 8.3 | MySQL 8.0+ | Redis 7.2 (Docker) | Laravel Sanctum
+> **Kiến trúc:** Pure RESTful API | Modular Monolith (9 Modules + Core) | Layered Architecture (Controller - FormRequest - Service L3 - Model - Resource)  
+> **Framework & Runtime:** Laravel 11.x | PHP 8.3 | MySQL 8.0+ | Redis 7.2 | Neo4j 5 | Meilisearch 1.7 | Google Gemini AI | Laravel Sanctum
 
 ---
 
@@ -13,7 +13,7 @@ Dự án này là phân hệ **Backend Service thuần RESTful API** phục vụ
 
 ### Các nguyên tắc thiết kế nòng cốt:
 1. **Kiến trúc Modular Monolith (Module-based):**
-   - Hệ thống được phân rã thành các Module độc lập theo ranh giới nghiệp vụ (Bounded Contexts): `Auth`, `Menu`, `Cart`, `Order`, `Reservation`, `Payment`, `Report`, và `Core/Shared`.
+   - Hệ thống được phân rã thành **9 Module nghiệp vụ độc lập** theo ranh giới Bounded Context: `Auth`, `Menu`, `Cart`, `Order`, `Reservation`, `Payment`, `Report`, `Recommendation`, `Chat` và hạ tầng `Core/Shared`.
    - Mỗi module tự đóng gói các thành phần chuyên biệt: `Controllers`, `Services` (tầng nghiệp vụ L3 chuyên sâu), `Models` (Eloquent ORM), `Requests` (xác thực dữ liệu FormRequest), và `Resources` (chuẩn hóa JSON đầu ra).
 2. **Chuẩn hóa phản hồi tuyệt đối (Unified JSON Response Envelopes):**
    - Thành công: `{"success": true, "code": 200/201, "message": "...", "data": { ... }}`
@@ -35,10 +35,13 @@ Dự án này là phân hệ **Backend Service thuần RESTful API** phục vụ
 | :--- | :--- | :--- |
 | **Backend Framework** | Laravel 11.x | Core Framework, Routing, Container DI, Artisan CLI |
 | **Language & Runtime**| PHP 8.3 (ZTS/NTS) | Type hint nghiêm ngặt, Backed Enums, Constructor Promotion, Attributes |
-| **Primary Database** | MySQL 8.0+ / 8.4+ (InnoDB) | Lưu trữ quan hệ 12 bảng chính, hỗ trợ cột JSON mở rộng (`chat_di_ung`, `so_thich_an_uong`, `the_thoi_tiet`) |
+| **Primary Database** | MySQL 8.0+ / 8.4+ (InnoDB) | Lưu trữ quan hệ 14 bảng chính (gồm 12 bảng nghiệp vụ cốt lõi + 2 bảng Chat), hỗ trợ cột JSON mở rộng (`chat_di_ung`, `che_do_an`, `the_thoi_tiet`) |
 | **In-Memory Cache & Lock** | Redis 7.2 (Alpine - Docker) | Caching dữ liệu đọc tần suất cao và xử lý Khóa phân tán (Distributed Lock) |
+| **Graph Database** | Neo4j 5 Community (Bolt `7687`) | Gợi ý món bán kèm (Market Basket Analysis) và gợi ý cá nhân hóa (Collaborative Filtering) kèm fallback MySQL |
+| **Search Engine** | Meilisearch 1.7 (`7700` + Laravel Scout) | Tìm kiếm thực đơn chịu lỗi chính tả (Typo-Tolerance) & tiếng Việt không dấu kèm fallback SQL `LIKE` |
+| **AI Chatbot** | Google Gemini API (`gemini-3.5-flash-lite`) | Trợ lý ẩm thực thông minh kết hợp bàn giao nhân viên trực chat (Hybrid CS) |
 | **Redis Client** | `predis/predis` ^3.7 | Driver PHP thuần kết nối Redis không cần cài đặt DLL |
-| **Authentication** | Laravel Sanctum ^4.3 | Xác thực Stateless Bearer Token, quản lý abilities (`role:admin`, `role:customer`) |
+| **Authentication** | Laravel Sanctum ^4.3 | Xác thực Stateless Bearer Token, quản lý phân quyền RBAC (`ADMIN`, `STAFF`, `CUSTOMER`) |
 | **External Integrations**| OpenWeatherMap API & VietQR Napas 247 | Gợi ý thực đơn theo thời tiết & sinh mã VietQR chuyển khoản ngân hàng |
 | **Testing** | PHPUnit 11 / Laravel Test | Bộ test tự động kiểm thử nghiệp vụ, kết nối Redis và API contract |
 
@@ -51,29 +54,32 @@ restaurant-lavarel/
 ├── app/
 │   ├── Http/
 │   │   └── Controllers/Controller.php  # Base Controller gốc của Laravel
-│   ├── Modules/                        # KIẾN TRÚC MODULAR MONOLITH (PURE MODULES)
-│   │   ├── Core/                       # BaseController, ApiResponse, 7 Backed Enums, Middlewares
-│   │   ├── Auth/                       # Account, UserProfile, Role, Controllers, Services, Requests, Resources
-│   │   ├── Menu/                       # Category, Dish, Controllers, Services (Redis Cache), Requests, Resources
-│   │   ├── Cart/                       # Cart, CartItem, Controllers, Services, Requests, Resources
-│   │   ├── Order/                      # Order, OrderItem, Controllers, Services (Redis Lock), Requests, Resources
-│   │   ├── Reservation/                # DiningTable, Reservation, Controllers, Services (Redis Lock)
-│   │   ├── Payment/                    # Payment, VietQR, Controllers, Services, Requests, Resources
-│   │   └── Report/                     # Dashboard & Analytics, Controllers, Services, Requests
+│   ├── Modules/                        # KIẾN TRÚC MODULAR MONOLITH (9 MODULES + CORE)
+│   │   ├── Core/                       # BaseController, ApiResponse, 11 Backed Enums, Middlewares
+│   │   ├── Auth/                       # Account, UserProfile, Role, OTP Reset, Admin Accounts
+│   │   ├── Menu/                       # Category, Dish (Meilisearch), Weather Recommendations (Redis Cache)
+│   │   ├── Cart/                       # Cart, CartItem (BelongsToMany Pivot)
+│   │   ├── Order/                      # Order, OrderItem, Dine-in QR Ordering & Kitchen Display System (KDS)
+│   │   ├── Reservation/                # DiningTable, Reservation, Peak-hour Deposit (Redis Lock)
+│   │   ├── Payment/                    # Payment, VietQR Napas 247, Manual Confirm, Reconcile, Refund, Webhook
+│   │   ├── Report/                     # Dashboard & Analytics (Revenue, Orders, Top Dishes, Reservations)
+│   │   ├── Recommendation/             # Neo4j Graph DB (Cross-sell, Personalized, Graph Stats)
+│   │   └── Chat/                       # ChatSession, ChatMessage, Gemini AI Chatbot & Staff CSKH
 │   └── Providers/
 │       └── AppServiceProvider.php      # ServiceProvider cấu hình hệ thống & MorphMap
 ├── be_docs/                            # HỆ THỐNG TÀI LIỆU KỸ THUẬT (TECHNICAL DOCS)
 │   ├── README.md                       # Trang mục lục điều hướng trung tâm
+│   ├── system_conventions.md           # Quy ước hệ thống cốt lõi, 11 Backed Enums, Redis keys, Ports
 │   ├── api_protocol_specification.md   # Chuẩn Response Envelopes, Mã lỗi HTTP, Headers & Axios
-│   ├── modules/                        # Đặc tả Use Cases & Thuật toán L3 chi tiết cho 8 module
-│   │   ├── auth.md, menu.md, cart.md, order.md, reservation.md, payment.md, report.md, recommendation.md
-│   ├── modules.md                      # Bản đồ Module & Bảng theo dõi tiến độ hoàn thành các Module
-│   ├── glossary_and_laravel_eloquent_mapping.md # Ánh xạ 12 Model Eloquent & Foreign Key Matrix
+│   ├── modules/                        # Đặc tả Use Cases & Thuật toán L3 chi tiết cho 9 modules
+│   │   └── auth.md, menu.md, cart.md, order.md, reservation.md, payment.md, report.md, recommendation.md, chat.md
+│   ├── modules.md                      # Bản đồ 9 Modules & Danh sách API thực tế (103 endpoints + aliases)
+│   ├── glossary_and_laravel_eloquent_mapping.md # Ánh xạ 14 Model Eloquent & Foreign Key Matrix
 │   └── memory/
-│       ├── architectural-decisions.md  # Nhật ký quyết định kiến trúc hệ thống (ADR-001 -> ADR-024)
+│       ├── architectural-decisions.md  # Nhật ký quyết định kiến trúc hệ thống (ADR-001 -> ADR-027)
 │       └── lessons-learned.md          # Lưu vết bài học kinh nghiệm và giải pháp fix lỗi môi trường
 ├── database/
-│   ├── migrations/                     # Schema 12 bảng cơ sở dữ liệu + personal_access_tokens
+│   ├── migrations/                     # Schema 14 bảng MySQL + personal_access_tokens + password_reset_tokens
 │   └── seeders/
 │       └── RestaurantSeeder.php        # Bộ dữ liệu mẫu đầy đủ cho toàn bộ hệ thống
 ├── OVERVIEW.md                         # Tài liệu mô tả chức năng & giá trị dự án cho Khách hàng/Người dùng
@@ -81,7 +87,7 @@ restaurant-lavarel/
     └── api.php                         # Aggregator nạp toàn bộ Route từ app/Modules/*/Routes/api.php
 ```
 
-> 🎯 **Kiến trúc Pure Modular:** Toàn bộ hệ thống hoạt động 100% thuần theo Module, không còn phụ thuộc vào các thư mục hay class tương thích ngược cũ. Xem chi tiết tại [TESTING_GUIDE.md](TESTING_GUIDE.md) để kiểm thử trực tiếp trên giao diện.
+> 🎯 **Kiến trúc Pure Modular:** Toàn bộ hệ thống hoạt động 100% thuần theo 9 Module độc lập, giao tiếp chuẩn RESTful JSON qua `/api/v1/*`. Xem hướng dẫn chạy test tự động tại Mục 7 bên dưới.
 
 ---
 
@@ -171,7 +177,7 @@ docker exec redis-server redis-cli ping
 ---
 
 ### Bước 5: Chạy Migration & Seeder dữ liệu mẫu
-Tạo sạch 12 bảng và nạp đầy đủ dữ liệu kiểm thử (Tài khoản, Danh mục, Món ăn, Bàn ăn, Đơn hàng, Lượt đặt bàn):
+Tạo sạch 14 bảng và nạp đầy đủ dữ liệu kiểm thử (Tài khoản, Danh mục, Món ăn, Bàn ăn, Đơn hàng, Lượt đặt bàn, Chat):
 ```bash
 php artisan migrate:fresh --seed
 ```
@@ -237,8 +243,8 @@ php artisan tinker --execute="echo Illuminate\Support\Facades\Redis::ping() ? 'R
 
 1. **[Mục Lục Tài Liệu Trung Tâm](be_docs/README.md):** Bản đồ điều hướng tài liệu toàn hệ thống.
 2. **[Đặc tả Mã Lỗi & Response Envelopes](be_docs/api_protocol_specification.md):** Cấu trúc JSON chuẩn, HTTP status codes, mã lỗi nghiệp vụ, hướng dẫn header từ Client.
-3. **[Đặc Tả Nghiệp Vụ Từng Module (Use Cases)](be_docs/modules/):** Thuật toán tính tiền, FSM trạng thái đơn hàng, FSM đặt bàn, xử lý giỏ hàng và 63 Use Cases chi tiết.
-4. **[Bản Đồ Module & Tiến Độ Dự Án](be_docs/modules.md):** Danh mục các module, phân rã danh sách API, trạng thái đã làm xong / đang làm / chưa làm.
-5. **[Đặc Tả Cơ Sở Dữ Liệu & Eloquent Mapping](be_docs/glossary_and_laravel_eloquent_mapping.md):** 12 Models Eloquent, bảng quan hệ nhiều - nhiều, Backed Enums, cách xử lý 6 bẫy lỗi mapping DB.
-6. **[Nhật Ký Quyết Định Kiến Trúc (ADRs)](be_docs/memory/architectural-decisions.md):** Toàn bộ lịch sử quyết định kiến trúc từ ADR-001 đến ADR-024.
+3. **[Đặc Tả Nghiệp Vụ Từng Module (Use Cases)](be_docs/modules/):** Đặc tả chi tiết 9 Modules (103 API endpoints chính + aliases), FSM đơn hàng/bếp/đặt bàn, Redis Lock, Neo4j và Hybrid AI Chat.
+4. **[Bản Đồ Module & Tiến Độ Dự Án](be_docs/modules.md):** Danh mục 9 Modules, phân rã danh sách API thực tế và trạng thái triển khai.
+5. **[Đặc Tả Cơ Sở Dữ Liệu & Eloquent Mapping](be_docs/glossary_and_laravel_eloquent_mapping.md):** 14 Models Eloquent, bảng quan hệ nhiều - nhiều, 11 Backed Enums, cách xử lý 6 bẫy lỗi mapping DB.
+6. **[Nhật Ký Quyết Định Kiến Trúc (ADRs)](be_docs/memory/architectural-decisions.md):** Toàn bộ lịch sử quyết định kiến trúc từ ADR-001 đến ADR-027.
 7. **[Bài Học Kinh Nghiệm (Lessons Learned)](be_docs/memory/lessons-learned.md):** Sổ tay xử lý sự cố môi trường và cạm bẫy kỹ thuật.

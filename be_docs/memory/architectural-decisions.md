@@ -383,6 +383,33 @@ Tài liệu này lưu trữ các quyết định về kiến trúc, cấu trúc 
     - Giữ nguyên `POST /api/v1/customer/reservations/{reservationId}/mock-deposit` cho cọc bàn.
   - **Kiểm thử tự động:** Viết `tests/Feature/ManualPaymentConfirmationTest.php` với 5 ca kiểm thử đạt 50/50 tests xanh toàn bộ dự án (100% green).
 
+## ADR-027: Kiến Trúc Quy Trình Gọi Món Tại Bàn (Dine-in QR) & Điều Phối Bếp Cấp Món (Kitchen Display System - KDS)
+- **Ngày quyết định:** 2026-11-17
+- **Bối cảnh:**
+  - Nhà hàng muốn mở rộng luồng nghiệp vụ phục vụ trực tiếp tại chỗ (Dine-in) kết hợp hệ thống màn hình hiển thị bếp (KDS).
+  - Quy trình thực tế:
+    1. Khi khách đến, nhân viên phục vụ mở bàn trên hệ thống Admin/Staff, hệ thống khởi tạo đơn hàng tại bàn (`loai_don_hang = 'DINE_IN'`) và tạo mã bảo mật truy cập (`ma_truy_cap_ban` hay `qr_token`). Phục vụ cung cấp mã QR (URL chứa token) đặt tại bàn cho khách.
+    2. Khách hàng dùng điện thoại quét mã QR để mở giao diện đặt món. Khách có thể chọn món, thêm ghi chú riêng từng món (ví dụ: "ít cay", "không hành"), và gửi yêu cầu vào bếp (khách có thể gọi thêm nhiều đợt).
+    3. Sau khi gửi món, khách hàng có thể theo dõi tiến độ chế biến từng món theo thời gian thực trên điện thoại (`PENDING` -> `COOKING` -> `READY` -> `SERVED`).
+    4. Bếp hiển thị danh sách đơn hàng (`Kitchen Display System - KDS`). Đầu bếp quản lý theo đơn, mở từng đơn và cập nhật trạng thái từng món ăn (`COOKING` [đang nấu], `READY` [sẵn sàng / chuông reo]). Việc quản lý theo cấp món giúp tránh nghẽn bếp khi đơn có quá nhiều món.
+    5. Trạng thái tổng của đơn hàng (`DON_HANG.trang_thai`) được tự động đồng bộ theo tiến độ các món: khi có món `COOKING` -> đơn chuyển `PREPARING`; khi toàn bộ món `READY` hoặc `SERVED` -> đơn chuyển `READY`.
+    6. Khi khách ăn xong, phục vụ/thu ngân xác nhận thanh toán (tiền mặt hoặc VietQR), đơn hàng hoàn thành (`COMPLETED`) và bàn ăn được giải phóng trở về trạng thái `AVAILABLE`.
+- **Quyết định kỹ thuật:**
+  - **Enums mới:**
+    - `OrderItemStatus`: `PENDING = 'Chờ chế biến'`, `COOKING = 'Đang nấu'`, `READY = 'Đã sẵn sàng'`, `SERVED = 'Đã phục vụ'`.
+    - `OrderFulfillmentType`: `DELIVERY = 'Giao tận nơi'`, `PICKUP = 'Tự đến lấy'`, `DINE_IN = 'Tại bàn'`.
+  - **Database Migration:**
+    - `DON_HANG`: Thêm `ma_ban` (FK `BAN_AN.ma_ban`), `loai_don_hang` (`VARCHAR(50)`), `ma_truy_cap_ban` (`VARCHAR(100) UNIQUE NULLABLE`).
+    - `CHI_TIET_DON_HANG`: Thêm `ghi_chu` (`VARCHAR(255) NULLABLE`), `trang_thai_mon` (`VARCHAR(50)` default `'Chờ chế biến'`).
+  - **Endpoints API:**
+    - Phục vụ mở bàn: `POST /api/v1/admin/orders/dine-in/open-table` (Staff/Admin) -> Trả về `orderId`, `tableNumber`, `qrToken`, `qrUrl`.
+    - Khách gọi món qua QR: `POST /api/v1/dine-in/{token}/items` (Public/Token-based).
+    - Khách theo dõi tiến độ: `GET /api/v1/dine-in/{token}/tracking` (Public/Token-based).
+    - Bếp xem danh sách đơn đang xử lý: `GET /api/v1/kitchen/orders` (Staff/Admin).
+    - Bếp cập nhật trạng thái món: `PUT /api/v1/kitchen/orders/{orderId}/items/{dishId}/status` (Staff/Admin).
+    - Phục vụ đổi trạng thái món sang đã dọn: `PUT /api/v1/kitchen/orders/{orderId}/items/{dishId}/serve` (Staff/Admin).
+
+
 
 
 
