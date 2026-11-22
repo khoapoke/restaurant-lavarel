@@ -2,6 +2,7 @@
 
 namespace App\Modules\Order\Models;
 
+use App\Modules\Core\Enums\OrderItemStatus;
 use App\Modules\Menu\Models\Dish;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -18,11 +19,14 @@ class OrderItem extends Pivot
         'ma_mon_an',
         'so_luong',
         'don_gia',
+        'ghi_chu',
+        'trang_thai_mon',
     ];
 
     protected $casts = [
         'so_luong' => 'integer',
         'don_gia' => 'decimal:2',
+        'trang_thai_mon' => OrderItemStatus::class,
     ];
 
     // Accessors / Mutators
@@ -55,6 +59,22 @@ class OrderItem extends Pivot
         return Attribute::make(
             get: fn () => (float) $this->don_gia,
             set: fn ($value) => ['don_gia' => $value]
+        );
+    }
+
+    protected function note(): Attribute
+    {
+        return Attribute::make(
+            get: fn () => $this->ghi_chu,
+            set: fn (?string $value) => ['ghi_chu' => $value]
+        );
+    }
+
+    protected function itemStatus(): Attribute
+    {
+        return Attribute::make(
+            get: fn () => $this->trang_thai_mon,
+            set: fn (OrderItemStatus|string $value) => ['trang_thai_mon' => $value]
         );
     }
 

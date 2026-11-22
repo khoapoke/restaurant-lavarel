@@ -3,6 +3,7 @@
 namespace App\Modules\Reservation\Models;
 
 use App\Modules\Core\Enums\TableStatus;
+use App\Modules\Order\Models\Order;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -67,6 +68,11 @@ class DiningTable extends Model
     public function reservations(): HasMany
     {
         return $this->hasMany(Reservation::class, 'ma_ban', 'ma_ban');
+    }
+
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class, 'ma_ban', 'ma_ban');
     }
 }
 

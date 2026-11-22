@@ -2,8 +2,14 @@
 
 namespace App\Modules\Reservation\Services\Admin;
 
+use App\Modules\Core\Enums\OrderFulfillmentType;
+use App\Modules\Core\Enums\OrderStatus;
+use App\Modules\Core\Enums\PaymentMethod;
+use App\Modules\Core\Enums\PaymentStatus;
 use App\Modules\Core\Enums\ReservationStatus;
 use App\Modules\Core\Enums\TableStatus;
+use App\Modules\Order\Models\Order;
+use App\Modules\Payment\Models\Payment;
 use App\Modules\Reservation\Models\Reservation;
 use Carbon\Carbon;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -229,11 +235,51 @@ class ReservationService
             }
         }
 
-        // 3. Khi khách đến nhận bàn (OCCUPIED) -> Tự động đồng bộ bàn ăn sang OCCUPIED
+        // 3. Khi khách đến nhận bàn (OCCUPIED) -> Tự động đồng bộ bàn ăn sang OCCUPIED & khởi tạo phiên DINE_IN + QR nếu chưa có
+        $activeOrderData = null;
         if ($targetStatus === ReservationStatus::OCCUPIED) {
             if ($table && $table->trang_thai !== TableStatus::MAINTENANCE) {
                 $table->trang_thai = TableStatus::OCCUPIED;
                 $table->save();
+            }
+
+            if ($reservation->ma_ban) {
+                $activeOrder = Order::where('ma_ban', $reservation->ma_ban)
+                    ->where('loai_don_hang', OrderFulfillmentType::DINE_IN->value)
+                    ->whereNotIn('trang_thai', [
+                        OrderStatus::COMPLETED->value,
+                        OrderStatus::CANCELLED->value,
+                    ])
+                    ->latest('ma_don_hang')
+                    ->first();
+
+                if (!$activeOrder) {
+                    $qrToken = bin2hex(random_bytes(16));
+                    $activeOrder = Order::create([
+                        'ngay_dat_hang' => now(),
+                        'tong_tien' => 0,
+                        'trang_thai' => OrderStatus::CONFIRMED,
+                        'dia_chi_giao_hang' => 'Tại bàn: ' . ($table?->tableName ?? $table?->ten_ban ?? ("Bàn #{$reservation->ma_ban}")),
+                        'ma_tai_khoan' => $reservation->ma_tai_khoan,
+                        'ma_ban' => $reservation->ma_ban,
+                        'loai_don_hang' => OrderFulfillmentType::DINE_IN,
+                        'ma_truy_cap_ban' => $qrToken,
+                    ]);
+
+                    Payment::create([
+                        'so_tien' => 0,
+                        'phuong_thuc' => PaymentMethod::CASH,
+                        'trang_thai' => PaymentStatus::UNPAID,
+                        'ma_don_hang' => $activeOrder->ma_don_hang,
+                        'ma_giao_dich' => 'DINEIN-' . $activeOrder->ma_don_hang,
+                    ]);
+                }
+
+                $activeOrderData = [
+                    'orderId' => (int) $activeOrder->orderId,
+                    'qrToken' => $activeOrder->ma_truy_cap_ban,
+                    'qrCodeToken' => $activeOrder->ma_truy_cap_ban,
+                ];
             }
         }
 
@@ -246,12 +292,46 @@ class ReservationService
             }
         }
 
-        // 5. BKG-10, BKG-11, BKG-12: Khi chuyển sang REJECTED, CANCELLED, COMPLETED -> Giải phóng bàn về AVAILABLE
+        // 5. BKG-10, BKG-11, BKG-12: Khi chuyển sang REJECTED, CANCELLED, COMPLETED -> Kiểm tra đơn DINE_IN & Giải phóng bàn về AVAILABLE
         if (in_array($targetStatus, [
             ReservationStatus::REJECTED,
             ReservationStatus::CANCELLED,
             ReservationStatus::COMPLETED,
         ])) {
+            if ($reservation->ma_ban) {
+                $activeOrder = Order::with('payment')
+                    ->where('ma_ban', $reservation->ma_ban)
+                    ->where('loai_don_hang', OrderFulfillmentType::DINE_IN->value)
+                    ->whereNotIn('trang_thai', [
+                        OrderStatus::COMPLETED->value,
+                        OrderStatus::CANCELLED->value,
+                    ])
+                    ->latest('ma_don_hang')
+                    ->first();
+
+                if ($activeOrder) {
+                    if ((float) $activeOrder->tong_tien > 0 && $targetStatus === ReservationStatus::COMPLETED) {
+                        $pStatus = $activeOrder->payment?->trang_thai instanceof PaymentStatus
+                            ? $activeOrder->payment->trang_thai
+                            : ($activeOrder->payment ? PaymentStatus::tryFrom((string) $activeOrder->payment->trang_thai) : null);
+                        if ($pStatus !== PaymentStatus::PAID) {
+                            throw new HttpException(
+                                400,
+                                "Bàn này đang có đơn gọi món #{$activeOrder->ma_don_hang} (" . number_format((float) $activeOrder->tong_tien, 0, ',', '.') . "đ) chưa thanh toán. Vui lòng hoàn tất thanh toán bên Quản lý Đơn hàng!"
+                            );
+                        }
+                        $activeOrder->trang_thai = OrderStatus::COMPLETED;
+                        $activeOrder->save();
+                    } else {
+                        // Đơn rỗng (0đ) hoặc hủy bàn -> tự động đóng phiên đơn rỗng
+                        $activeOrder->trang_thai = $targetStatus === ReservationStatus::COMPLETED
+                            ? OrderStatus::COMPLETED
+                            : OrderStatus::CANCELLED;
+                        $activeOrder->save();
+                    }
+                }
+            }
+
             if ($table && $table->trang_thai !== TableStatus::MAINTENANCE) {
                 // Kiểm tra xem bàn có còn lượt CONFIRMED hoặc OCCUPIED nào khác không
                 $hasOtherActive = Reservation::where('ma_ban', $reservation->ma_ban)
@@ -290,6 +370,7 @@ class ReservationService
             'status' => $targetStatus->name,
             'tableId' => (int) $reservation->ma_ban,
             'tableStatus' => $tableStatusName,
+            'activeOrder' => $activeOrderData,
         ];
     }
 

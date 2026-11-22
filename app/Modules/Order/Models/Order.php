@@ -3,9 +3,11 @@
 namespace App\Modules\Order\Models;
 
 use App\Modules\Auth\Models\Account;
+use App\Modules\Core\Enums\OrderFulfillmentType;
 use App\Modules\Core\Enums\OrderStatus;
 use App\Modules\Menu\Models\Dish;
 use App\Modules\Payment\Models\Payment;
+use App\Modules\Reservation\Models\DiningTable;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -25,6 +27,9 @@ class Order extends Model
         'trang_thai',
         'dia_chi_giao_hang',
         'ma_tai_khoan',
+        'ma_ban',
+        'loai_don_hang',
+        'ma_truy_cap_ban',
     ];
 
     protected $casts = [
@@ -79,10 +84,47 @@ class Order extends Model
         );
     }
 
+    protected function tableId(): Attribute
+    {
+        return Attribute::make(
+            get: fn () => $this->ma_ban ? (int) $this->ma_ban : null,
+            set: fn ($value) => ['ma_ban' => $value]
+        );
+    }
+
+    protected function fulfillmentType(): Attribute
+    {
+        return Attribute::make(
+            get: function () {
+                $raw = $this->attributes['loai_don_hang'] ?? null;
+                if (!$raw) {
+                    return OrderFulfillmentType::DELIVERY;
+                }
+                return OrderFulfillmentType::fromName((string) $raw) ?? OrderFulfillmentType::DELIVERY;
+            },
+            set: fn (OrderFulfillmentType|string $value) => [
+                'loai_don_hang' => $value instanceof OrderFulfillmentType ? $value->value : (OrderFulfillmentType::fromName((string) $value)?->value ?? $value)
+            ]
+        );
+    }
+
+    protected function tableAccessToken(): Attribute
+    {
+        return Attribute::make(
+            get: fn () => $this->ma_truy_cap_ban,
+            set: fn (?string $value) => ['ma_truy_cap_ban' => $value]
+        );
+    }
+
     // Relationships
     public function account(): BelongsTo
     {
         return $this->belongsTo(Account::class, 'ma_tai_khoan', 'ma_tai_khoan');
+    }
+
+    public function diningTable(): BelongsTo
+    {
+        return $this->belongsTo(DiningTable::class, 'ma_ban', 'ma_ban');
     }
 
     public function payment(): HasOne
@@ -99,7 +141,7 @@ class Order extends Model
             'ma_mon_an',
             'ma_don_hang',
             'ma_mon_an'
-        )->using(OrderItem::class)->withPivot(['so_luong', 'don_gia']);
+        )->using(OrderItem::class)->withPivot(['so_luong', 'don_gia', 'ghi_chu', 'trang_thai_mon']);
     }
 
     public function items(): HasMany

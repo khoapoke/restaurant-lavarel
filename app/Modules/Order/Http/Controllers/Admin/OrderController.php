@@ -4,8 +4,10 @@ namespace App\Modules\Order\Http\Controllers\Admin;
 
 use App\Modules\Core\Http\Controllers\BaseController;
 use App\Modules\Order\Http\Requests\Admin\AdminCancelOrderRequest;
+use App\Modules\Order\Http\Requests\Admin\OpenDineInTableRequest;
 use App\Modules\Order\Http\Requests\Admin\UpdateOrderStatusRequest;
 use App\Modules\Order\Http\Resources\Admin\AdminOrderResource;
+use App\Modules\Order\Http\Resources\DineIn\DineInOpenTableResource;
 use App\Modules\Order\Services\Admin\OrderService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -113,6 +115,27 @@ class OrderController extends BaseController
             $result,
             'Order payment confirmed successfully by staff',
             200
+        );
+    }
+
+    /**
+     * Waiter/Admin opens a table and generates dine-in QR code (ORD-DINE-01).
+     *
+     * @param OpenDineInTableRequest $request
+     * @return JsonResponse
+     */
+    public function openDineInTable(OpenDineInTableRequest $request): JsonResponse
+    {
+        $tableId = (int) $request->input('tableId');
+        $guestCount = $request->input('guestCount') ? (int) $request->input('guestCount') : null;
+        $staffId = (int) $request->user()->ma_tai_khoan;
+
+        $order = $this->orderService->openDineInTable($tableId, $guestCount, $staffId);
+
+        return $this->successResponse(
+            new DineInOpenTableResource($order),
+            'Mở bàn thành công, mã QR đã sẵn sàng.',
+            201
         );
     }
 }

@@ -2,10 +2,13 @@
 
 namespace App\Modules\Order\Services\Customer;
 
+use App\Modules\Core\Enums\OrderFulfillmentType;
+use App\Modules\Core\Enums\OrderItemStatus;
 use App\Modules\Core\Enums\OrderStatus;
 use App\Modules\Core\Enums\PaymentMethod;
 use App\Modules\Core\Enums\PaymentStatus;
 use App\Modules\Cart\Models\Cart;
+use App\Modules\Menu\Models\Dish;
 use App\Modules\Order\Models\Order;
 use App\Modules\Payment\Models\Payment;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -87,12 +90,17 @@ class OrderService
                     }
 
                     // STEP 4: Tạo bản ghi DON_HANG
+                    $ftEnum = $fulfillmentType === 'PICKUP'
+                        ? OrderFulfillmentType::PICKUP
+                        : OrderFulfillmentType::DELIVERY;
+
                     $order = Order::create([
                         'ngay_dat_hang' => now(),
                         'tong_tien' => $totalAmount,
                         'trang_thai' => OrderStatus::PENDING_CONFIRMATION,
                         'dia_chi_giao_hang' => $shippingAddress,
                         'ma_tai_khoan' => $accountId,
+                        'loai_don_hang' => $ftEnum,
                     ]);
 
                     // STEP 5: Chèn toàn bộ chi tiết món vào CHI_TIET_DON_HANG qua hàm attach()
@@ -237,6 +245,130 @@ class OrderService
         if ($order->payment && $cancelReason && empty($order->payment->ly_do_hoan_tien)) {
             $order->payment->ly_do_hoan_tien = $cancelReason;
             $order->payment->save();
+        }
+
+        return $order;
+    }
+
+    /**
+     * Customer orders dishes via table QR access token (ORD-DINE-02).
+     * Supports multiple ordering rounds, dish notes, and automatic total recalculation.
+     *
+     * @param string $qrToken
+     * @param array<int, array{dishId: int, quantity: int, note?: string|null}> $items
+     * @return Order
+     * @throws HttpException
+     */
+    public function addDineInItems(string $qrToken, array $items): Order
+    {
+        return DB::transaction(function () use ($qrToken, $items) {
+            $order = Order::with(['dishes', 'diningTable'])
+                ->where('ma_truy_cap_ban', $qrToken)
+                ->where('loai_don_hang', OrderFulfillmentType::DINE_IN->value)
+                ->first();
+
+            if (!$order) {
+                throw new HttpException(404, 'Phiên bàn hoặc mã QR không tồn tại.');
+            }
+
+            $currentStatus = $order->trang_thai instanceof OrderStatus
+                ? $order->trang_thai
+                : OrderStatus::fromName((string) $order->trang_thai);
+
+            if (in_array($currentStatus, [OrderStatus::COMPLETED, OrderStatus::CANCELLED], true)) {
+                throw new HttpException(400, 'Đơn hàng tại bàn này đã kết thúc, không thể đặt thêm món.');
+            }
+
+            foreach ($items as $item) {
+                $dishId = (int) $item['dishId'];
+                $quantity = (int) $item['quantity'];
+                $note = isset($item['note']) && trim($item['note']) !== '' ? trim($item['note']) : null;
+
+                $dish = Dish::find($dishId);
+                if (!$dish || !$dish->isAvailable || !$dish->isVisible || $dish->isDeleted) {
+                    $dishName = $dish ? $dish->dishName : ("#" . $dishId);
+                    throw new HttpException(422, "Món '{$dishName}' hiện đã hết hàng hoặc ngừng phục vụ.");
+                }
+
+                $existingPivot = DB::table('CHI_TIET_DON_HANG')
+                    ->where('ma_don_hang', $order->ma_don_hang)
+                    ->where('ma_mon_an', $dishId)
+                    ->first();
+
+                if ($existingPivot) {
+                    $newQty = $existingPivot->so_luong + $quantity;
+                    $combinedNote = $existingPivot->ghi_chu;
+                    if ($note) {
+                        $combinedNote = $combinedNote ? ($combinedNote . '; ' . $note) : $note;
+                    }
+
+                    DB::table('CHI_TIET_DON_HANG')
+                        ->where('ma_don_hang', $order->ma_don_hang)
+                        ->where('ma_mon_an', $dishId)
+                        ->update([
+                            'so_luong' => $newQty,
+                            'ghi_chu' => $combinedNote,
+                            'trang_thai_mon' => OrderItemStatus::PENDING->value,
+                        ]);
+                } else {
+                    DB::table('CHI_TIET_DON_HANG')->insert([
+                        'ma_don_hang' => $order->ma_don_hang,
+                        'ma_mon_an' => $dishId,
+                        'so_luong' => $quantity,
+                        'don_gia' => $dish->gia_tien,
+                        'ghi_chu' => $note,
+                        'trang_thai_mon' => OrderItemStatus::PENDING->value,
+                    ]);
+                }
+            }
+
+            // Recalculate total amount
+            $newTotal = DB::table('CHI_TIET_DON_HANG')
+                ->where('ma_don_hang', $order->ma_don_hang)
+                ->sum(DB::raw('so_luong * don_gia'));
+
+            $order->tong_tien = (float) $newTotal;
+
+            // Nếu khách gọi thêm món đợt mới khi đơn đã READY hoặc DELIVERING -> đưa về PREPARING để Bếp KDS nhận món mới
+            if (in_array($currentStatus, [OrderStatus::READY, OrderStatus::DELIVERING], true)) {
+                $order->trang_thai = OrderStatus::PREPARING;
+            }
+            $order->save();
+
+            // Đồng bộ số tiền sang bảng THANH_TOAN (1-1 với DON_HANG) để Thu ngân & Báo cáo doanh thu chính xác 100%
+            $payment = Payment::where('ma_don_hang', $order->ma_don_hang)->first();
+            if ($payment) {
+                $payment->so_tien = (float) $newTotal;
+                $payment->save();
+            } else {
+                Payment::create([
+                    'so_tien' => (float) $newTotal,
+                    'phuong_thuc' => PaymentMethod::CASH,
+                    'trang_thai' => PaymentStatus::UNPAID,
+                    'ma_don_hang' => $order->ma_don_hang,
+                    'ma_giao_dich' => 'DINEIN-' . $order->ma_don_hang,
+                ]);
+            }
+
+            return $order->fresh(['dishes', 'diningTable', 'payment']);
+        });
+    }
+
+    /**
+     * Customer views real-time order and dish status via table QR token (ORD-DINE-03).
+     *
+     * @param string $qrToken
+     * @return Order
+     * @throws HttpException
+     */
+    public function getDineInTracking(string $qrToken): Order
+    {
+        $order = Order::with(['dishes', 'diningTable'])
+            ->where('ma_truy_cap_ban', $qrToken)
+            ->first();
+
+        if (!$order) {
+            throw new HttpException(404, 'Mã QR bàn không hợp lệ hoặc không tìm thấy đơn hàng.');
         }
 
         return $order;

@@ -26,9 +26,10 @@ class AccountService
     {
         $query = Account::with(['role', 'userProfile']);
 
-        // 1. Tìm kiếm theo keyword (username, email, fullName, phoneNumber)
-        if (!empty($filters['keyword'])) {
-            $keyword = trim($filters['keyword']);
+        // 1. Tìm kiếm theo keyword hoặc search (username, email, fullName, phoneNumber)
+        $searchInput = $filters['keyword'] ?? $filters['search'] ?? null;
+        if (!empty($searchInput)) {
+            $keyword = trim((string) $searchInput);
             $query->where(function (Builder $q) use ($keyword) {
                 $q->where('ten_dang_nhap', 'like', "%{$keyword}%")
                     ->orWhere('email', 'like', "%{$keyword}%")
@@ -41,7 +42,7 @@ class AccountService
 
         // 2. Lọc theo trạng thái (status: ACTIVE / LOCKED hoặc Hoạt động / Bị khóa)
         if (!empty($filters['status'])) {
-            $statusInput = strtoupper(trim($filters['status']));
+            $statusInput = strtoupper(trim((string) $filters['status']));
             if ($statusInput === 'ACTIVE' || $statusInput === AccountStatus::ACTIVE->value) {
                 $query->where('trang_thai', AccountStatus::ACTIVE->value);
             } elseif ($statusInput === 'LOCKED' || $statusInput === AccountStatus::LOCKED->value) {
@@ -49,9 +50,22 @@ class AccountService
             }
         }
 
-        // 3. Lọc theo vai trò (roleId)
+        // 3. Lọc theo vai trò (roleId hoặc role code: ADMIN, STAFF, CUSTOMER)
         if (!empty($filters['roleId'])) {
             $query->where('ma_vai_tro', (int) $filters['roleId']);
+        } elseif (!empty($filters['role'])) {
+            $roleInput = strtoupper(trim((string) $filters['role']));
+            if (in_array($roleInput, ['ADMIN', 'STAFF', 'CUSTOMER'], true)) {
+                $query->whereHas('role', function (Builder $rq) use ($roleInput) {
+                    if ($roleInput === 'ADMIN') {
+                        $rq->whereIn('ten_vai_tro', ['ADMIN', 'Quản trị viên']);
+                    } elseif ($roleInput === 'STAFF') {
+                        $rq->whereIn('ten_vai_tro', ['STAFF', 'Nhân viên', 'Nhân viên phục vụ']);
+                    } else {
+                        $rq->whereIn('ten_vai_tro', ['CUSTOMER', 'Khách hàng']);
+                    }
+                });
+            }
         }
 
         $perPage = (int) ($filters['perPage'] ?? 10);

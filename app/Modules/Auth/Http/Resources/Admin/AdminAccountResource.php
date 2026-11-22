@@ -19,12 +19,28 @@ class AdminAccountResource extends JsonResource
             ? $this->status->name
             : (AccountStatus::tryFrom($this->status)?->name ?? ($this->status === 'Bị khóa' ? 'LOCKED' : 'ACTIVE'));
 
+        $rawRole = trim((string) ($this->role?->ten_vai_tro ?? ''));
+        $upperRole = strtoupper($rawRole);
+        $roleCode = match (true) {
+            $upperRole === 'ADMIN' || $rawRole === 'Quản trị viên' || (int) $this->ma_vai_tro === 1 => 'ADMIN',
+            $upperRole === 'STAFF' || str_contains(mb_strtolower($rawRole), 'nhân viên') || (int) $this->ma_vai_tro === 2 => 'STAFF',
+            default => 'CUSTOMER',
+        };
+
+        $roleNameLabel = match ($roleCode) {
+            'ADMIN' => 'Quản trị viên',
+            'STAFF' => 'Nhân viên',
+            default => 'Khách hàng',
+        };
+
         return [
             'accountId' => $this->accountId,
             'username' => $this->username,
             'email' => $this->email,
             'status' => $statusName,
-            'roleName' => $this->role?->ten_vai_tro ?? 'Khách hàng',
+            'role' => $roleCode,
+            'roleCode' => $roleCode,
+            'roleName' => $roleNameLabel,
             'fullName' => $this->userProfile?->fullName,
             'phoneNumber' => $this->userProfile?->phoneNumber,
         ];

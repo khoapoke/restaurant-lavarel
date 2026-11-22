@@ -2,11 +2,15 @@
 
 namespace App\Modules\Order\Services\Admin;
 
+use App\Modules\Core\Enums\OrderFulfillmentType;
 use App\Modules\Core\Enums\OrderStatus;
 use App\Modules\Core\Enums\PaymentMethod;
 use App\Modules\Core\Enums\PaymentStatus;
+use App\Modules\Core\Enums\TableStatus;
 use App\Modules\Order\Models\Order;
+use App\Modules\Reservation\Models\DiningTable;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class OrderService
@@ -19,7 +23,7 @@ class OrderService
      */
     public function getOrders(array $params = []): LengthAwarePaginator
     {
-        $query = Order::with(['dishes', 'payment', 'account.userProfile']);
+        $query = Order::with(['dishes', 'payment', 'account.userProfile', 'diningTable']);
 
         // Filter by status if provided (support English enum key or Vietnamese value)
         if (!empty($params['status'])) {
@@ -28,6 +32,32 @@ class OrderService
             if ($matchedStatus) {
                 $query->where('trang_thai', $matchedStatus->value);
             }
+        }
+
+        // Filter by fulfillmentType (DELIVERY, PICKUP, DINE_IN)
+        if (!empty($params['fulfillmentType'])) {
+            $ftInput = strtoupper(trim((string) $params['fulfillmentType']));
+            $matchedFt = OrderFulfillmentType::fromName($ftInput);
+            if ($matchedFt) {
+                $query->where(function ($q) use ($matchedFt, $ftInput) {
+                    $q->where('loai_don_hang', $matchedFt->value);
+                    if ($ftInput === 'DINE_IN') {
+                        $q->orWhereNotNull('ma_ban')->orWhere('dia_chi_giao_hang', 'LIKE', 'Tại bàn%');
+                    } elseif ($ftInput === 'PICKUP') {
+                        $q->orWhere('dia_chi_giao_hang', 'LIKE', '[PICKUP]%');
+                    } elseif ($ftInput === 'DELIVERY') {
+                        $q->orWhere(function ($sub) {
+                            $sub->whereNull('ma_ban')
+                                ->where('dia_chi_giao_hang', 'LIKE', '[DELIVERY]%');
+                        });
+                    }
+                });
+            }
+        }
+
+        // Filter by date (YYYY-MM-DD)
+        if (!empty($params['date'])) {
+            $query->whereDate('ngay_dat_hang', trim((string) $params['date']));
         }
 
         // Search by orderId, recipient address, customer username, or customer full name/phone
@@ -122,18 +152,39 @@ class OrderService
                     ? $payment->trang_thai
                     : PaymentStatus::tryFrom($payment->trang_thai);
 
-                if ($pMethod === PaymentMethod::CASH) {
+                $payment->so_tien = (float) $order->tong_tien;
+                if ($pMethod === PaymentMethod::CASH || $order->ma_ban) {
                     $payment->trang_thai = PaymentStatus::PAID;
                     $payment->save();
                 } elseif ($pMethod === PaymentMethod::BANK_TRANSFER_QR && $pStatus === PaymentStatus::UNPAID) {
                     throw new HttpException(400, 'Đơn hàng chuyển khoản QR chưa được xác nhận thanh toán thành công');
                 }
+            } else {
+                \App\Modules\Payment\Models\Payment::create([
+                    'so_tien' => (float) $order->tong_tien,
+                    'phuong_thuc' => PaymentMethod::CASH,
+                    'trang_thai' => PaymentStatus::PAID,
+                    'ma_don_hang' => $order->ma_don_hang,
+                    'ma_giao_dich' => ($order->ma_ban ? 'DINEIN-' : 'CASH-') . $order->ma_don_hang,
+                ]);
             }
         }
 
         $previousStatusName = $currentStatus->name;
         $order->trang_thai = $targetStatus;
         $order->save();
+
+        // Release dining table & sync active reservation if dine-in order is COMPLETED or CANCELLED
+        if (in_array($targetStatus, [OrderStatus::COMPLETED, OrderStatus::CANCELLED], true) && $order->ma_ban) {
+            DiningTable::where('ma_ban', $order->ma_ban)->update(['trang_thai' => TableStatus::AVAILABLE->value]);
+            \App\Modules\Reservation\Models\Reservation::where('ma_ban', $order->ma_ban)
+                ->where('trang_thai', \App\Modules\Core\Enums\ReservationStatus::OCCUPIED->value)
+                ->update([
+                    'trang_thai' => $targetStatus === OrderStatus::COMPLETED
+                        ? \App\Modules\Core\Enums\ReservationStatus::COMPLETED->value
+                        : \App\Modules\Core\Enums\ReservationStatus::CANCELLED->value,
+                ]);
+        }
 
         return [
             'orderId' => (int) $order->orderId,
@@ -172,6 +223,16 @@ class OrderService
         $order->trang_thai = OrderStatus::CANCELLED;
         $order->save();
 
+        // Release dining table & sync active reservation if table is attached
+        if ($order->ma_ban) {
+            DiningTable::where('ma_ban', $order->ma_ban)->update(['trang_thai' => TableStatus::AVAILABLE->value]);
+            \App\Modules\Reservation\Models\Reservation::where('ma_ban', $order->ma_ban)
+                ->where('trang_thai', \App\Modules\Core\Enums\ReservationStatus::OCCUPIED->value)
+                ->update([
+                    'trang_thai' => \App\Modules\Core\Enums\ReservationStatus::CANCELLED->value,
+                ]);
+        }
+
         if ($order->payment && $cancelReason) {
             $order->payment->ly_do_hoan_tien = $cancelReason;
             $order->payment->save();
@@ -181,6 +242,78 @@ class OrderService
             'orderId' => (int) $order->orderId,
             'status' => 'CANCELLED',
         ];
+    }
+
+    /**
+     * Staff/Admin opens a dining table and generates a dine-in order with QR token (ORD-DINE-01).
+     * Idempotent: if an active dine-in order already exists for this table, returns it directly.
+     *
+     * @param int $tableId
+     * @param int|null $guestCount
+     * @param int $staffId
+     * @return Order
+     * @throws HttpException
+     */
+    public function openDineInTable(int $tableId, ?int $guestCount, int $staffId): Order
+    {
+        return DB::transaction(function () use ($tableId, $guestCount, $staffId) {
+            $table = DiningTable::find($tableId);
+            if (!$table) {
+                throw new HttpException(404, 'Bàn ăn không tồn tại trong hệ thống.');
+            }
+
+            if ($table->trang_thai === TableStatus::MAINTENANCE) {
+                throw new HttpException(400, 'Bàn ăn hiện đang bảo trì, không thể mở phục vụ.');
+            }
+
+            // Check if table already has an active dine-in order -> return it idempotently
+            $activeOrder = Order::where('ma_ban', $tableId)
+                ->where('loai_don_hang', OrderFulfillmentType::DINE_IN->value)
+                ->whereNotIn('trang_thai', [OrderStatus::COMPLETED->value, OrderStatus::CANCELLED->value])
+                ->latest('ma_don_hang')
+                ->first();
+
+            if ($activeOrder) {
+                if ($table->trang_thai !== TableStatus::OCCUPIED) {
+                    $table->trang_thai = TableStatus::OCCUPIED;
+                    $table->save();
+                }
+                if (empty($activeOrder->ma_truy_cap_ban)) {
+                    $activeOrder->ma_truy_cap_ban = bin2hex(random_bytes(16));
+                    $activeOrder->save();
+                }
+                return $activeOrder->load('diningTable');
+            }
+
+            // Update table status to OCCUPIED
+            $table->trang_thai = TableStatus::OCCUPIED;
+            $table->save();
+
+            // Generate secure unique 32-char hex token
+            $qrToken = bin2hex(random_bytes(16));
+
+            // Create Order
+            $order = Order::create([
+                'ngay_dat_hang' => now(),
+                'tong_tien' => 0,
+                'trang_thai' => OrderStatus::CONFIRMED,
+                'dia_chi_giao_hang' => 'Tại bàn: ' . ($table->tableName ?? $table->ten_ban),
+                'ma_tai_khoan' => $staffId,
+                'ma_ban' => $tableId,
+                'loai_don_hang' => OrderFulfillmentType::DINE_IN,
+                'ma_truy_cap_ban' => $qrToken,
+            ]);
+
+            \App\Modules\Payment\Models\Payment::create([
+                'so_tien' => 0,
+                'phuong_thuc' => PaymentMethod::CASH,
+                'trang_thai' => PaymentStatus::UNPAID,
+                'ma_don_hang' => $order->ma_don_hang,
+                'ma_giao_dich' => 'DINEIN-' . $order->ma_don_hang,
+            ]);
+
+            return $order->load('diningTable');
+        });
     }
 
     /**

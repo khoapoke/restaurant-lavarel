@@ -2,7 +2,10 @@
 
 namespace App\Modules\Reservation\Http\Resources\Admin;
 
+use App\Modules\Core\Enums\OrderFulfillmentType;
+use App\Modules\Core\Enums\OrderStatus;
 use App\Modules\Core\Enums\TableStatus;
+use App\Modules\Order\Models\Order;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -19,12 +22,36 @@ class AdminTableResource extends JsonResource
             ? $this->status->name
             : (TableStatus::tryFrom($this->status)?->name ?? (string) $this->status);
 
+        $activeOrder = Order::where('ma_ban', $this->tableId)
+            ->where('loai_don_hang', OrderFulfillmentType::DINE_IN->value)
+            ->whereNotIn('trang_thai', [
+                OrderStatus::COMPLETED->value,
+                OrderStatus::CANCELLED->value,
+            ])
+            ->latest('ma_don_hang')
+            ->first();
+
+        $activeOrderData = null;
+        if ($activeOrder) {
+            $oStatus = $activeOrder->status instanceof OrderStatus
+                ? $activeOrder->status->name
+                : (OrderStatus::tryFrom($activeOrder->status)?->name ?? (string) $activeOrder->status);
+            $activeOrderData = [
+                'orderId' => (int) $activeOrder->orderId,
+                'qrToken' => $activeOrder->ma_truy_cap_ban,
+                'qrCodeToken' => $activeOrder->ma_truy_cap_ban,
+                'status' => $oStatus,
+                'totalAmount' => (float) $activeOrder->totalAmount,
+            ];
+        }
+
         return [
             'tableId' => (int) $this->tableId,
             'tableName' => $this->tableName,
             'capacity' => (int) $this->capacity,
             'status' => $statusName,
             'location' => $this->location,
+            'activeOrder' => $activeOrderData,
         ];
     }
 }
