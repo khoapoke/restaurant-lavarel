@@ -4,6 +4,7 @@ namespace App\Modules\Menu\Services\Customer;
 
 use App\Modules\Menu\Models\Category;
 use App\Modules\Menu\Models\Dish;
+use App\Modules\Menu\Services\DietaryProfileFilter;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -11,6 +12,12 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class MenuService
 {
+    protected DietaryProfileFilter $dietaryFilter;
+
+    public function __construct(?DietaryProfileFilter $dietaryFilter = null)
+    {
+        $this->dietaryFilter = $dietaryFilter ?? new DietaryProfileFilter();
+    }
     /**
      * Get active and visible categories list (MNU-01).
      *
@@ -169,9 +176,33 @@ class MenuService
         $roundedLat = round($lat, 2);
         $roundedLon = round($lon, 2);
         $accountId = $account?->ma_tai_khoan ?? 'guest';
-        $cacheKey = "weather_rec_{$roundedLat}_{$roundedLon}_{$accountId}";
 
-        return \Illuminate\Support\Facades\Cache::remember($cacheKey, 900, function () use ($lat, $lon, $account) {
+        // Đọc hồ sơ dị ứng & chế độ dinh dưỡng trước khi tính cache key để sửa hồ sơ là có hiệu lực ngay lập tức
+        $excludedAllergens = [];
+        $appliedDietaryPreferences = [];
+        if ($account) {
+            if (!$account->relationLoaded('userProfile')) {
+                $account->load('userProfile');
+            }
+            $allergies = $account->userProfile?->allergies ?? [];
+            if (is_array($allergies)) {
+                $excludedAllergens = $this->dietaryFilter->normalizeAllergies($allergies);
+            }
+            $dietary = $account->userProfile?->dietaryPreferences ?? [];
+            if (is_array($dietary)) {
+                $appliedDietaryPreferences = $this->dietaryFilter->normalizeDietaryPreferences($dietary);
+            }
+        }
+
+        $profileHash = $this->dietaryFilter->buildProfileHash($excludedAllergens, $appliedDietaryPreferences);
+        $cacheKey = "weather_rec_{$roundedLat}_{$roundedLon}_{$accountId}_{$profileHash}";
+
+        return \Illuminate\Support\Facades\Cache::remember($cacheKey, 900, function () use (
+            $lat,
+            $lon,
+            $excludedAllergens,
+            $appliedDietaryPreferences
+        ) {
             // 1. Lấy thông tin thời tiết (qua OpenWeatherMap hoặc fallback)
             $weatherData = $this->fetchWeatherData($lat, $lon);
 
@@ -190,47 +221,33 @@ class MenuService
                 $baseAdvice = "Thời tiết dễ chịu ({$temp}°C), phù hợp với mọi món ăn đặc sắc của nhà hàng.";
             }
 
-            // 3. Lấy danh sách dị ứng của khách hàng nếu đã đăng nhập
-            $excludedAllergens = [];
-            if ($account) {
-                if (!$account->relationLoaded('userProfile')) {
-                    $account->load('userProfile');
-                }
-                $allergies = $account->userProfile?->allergies ?? [];
-                if (is_array($allergies)) {
-                    $excludedAllergens = array_values(array_filter($allergies));
-                }
-            }
-
             $advice = $baseAdvice;
             if (!empty($excludedAllergens)) {
-                $advice .= " Đã lọc bỏ món chứa chất gây dị ứng: " . implode(', ', $excludedAllergens) . ".";
+                $advice .= ' Đã lọc bỏ món chứa chất gây dị ứng: ' . implode(', ', $excludedAllergens) . '.';
+            }
+            if (!empty($appliedDietaryPreferences)) {
+                $dietaryLabels = $this->dietaryFilter->formatDietaryLabels($appliedDietaryPreferences);
+                $advice .= ' Ưu tiên theo chế độ ăn: ' . implode(', ', $dietaryLabels) . '.';
             }
 
-            // 4. Lọc các món ăn phù hợp với thời tiết và không chứa chất dị ứng
-            $query = Dish::with('category')
+            // 3. Lấy các món ăn phù hợp với thời tiết rồi lọc qua DietaryProfileFilter (Dị ứng + Dinh dưỡng)
+            $candidateDishes = Dish::with('category')
                 ->where('da_xoa', false)
                 ->where('hien_thi', true)
-                ->where('con_ban', true);
+                ->where('con_ban', true)
+                ->where(function (Builder $q) use ($condition) {
+                    $q->whereJsonContains('the_thoi_tiet', $condition)
+                        ->orWhereNull('the_thoi_tiet');
+                })
+                ->orderBy('ma_mon_an', 'asc')
+                ->get();
 
-            // Khớp tag thời tiết
-            $query->where(function (Builder $q) use ($condition) {
-                $q->whereJsonContains('the_thoi_tiet', $condition)
-                    ->orWhereNull('the_thoi_tiet');
-            });
-
-            // Loại bỏ món chứa dị ứng của người dùng
-            foreach ($excludedAllergens as $allergen) {
-                $allergen = strtoupper(trim($allergen));
-                if (!empty($allergen)) {
-                    $query->where(function (Builder $q) use ($allergen) {
-                        $q->whereNull('chat_di_ung')
-                            ->orWhereJsonDoesntContain('chat_di_ung', $allergen);
-                    });
-                }
-            }
-
-            $dishes = $query->limit(6)->get();
+            $dishes = $this->dietaryFilter->filterAndRank(
+                $candidateDishes,
+                $excludedAllergens,
+                $appliedDietaryPreferences,
+                6
+            );
 
             $recommendedDishes = $dishes->map(function (Dish $dish) {
                 return [
@@ -251,6 +268,7 @@ class MenuService
                     'advice' => $advice,
                 ],
                 'excludedAllergens' => $excludedAllergens,
+                'appliedDietaryPreferences' => $appliedDietaryPreferences,
                 'recommendedDishes' => $recommendedDishes,
             ];
         });

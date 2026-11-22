@@ -2,16 +2,20 @@
 
 namespace App\Modules\Recommendation\Services;
 
+use App\Modules\Auth\Models\Account;
 use App\Modules\Menu\Models\Dish;
+use App\Modules\Menu\Services\DietaryProfileFilter;
 use Illuminate\Support\Facades\Log;
 
 class DishRecommendationService
 {
     protected Neo4jClientService $neo4j;
+    protected DietaryProfileFilter $dietaryFilter;
 
-    public function __construct(Neo4jClientService $neo4j)
+    public function __construct(Neo4jClientService $neo4j, ?DietaryProfileFilter $dietaryFilter = null)
     {
         $this->neo4j = $neo4j;
+        $this->dietaryFilter = $dietaryFilter ?? new DietaryProfileFilter();
     }
 
     /**
@@ -107,8 +111,18 @@ CYPHER;
     {
         $recommendations = [];
 
+        // Đọc hồ sơ dị ứng & chế độ dinh dưỡng của khách hàng
+        $account = Account::with('userProfile')->find($accountId);
+        $userAllergies = $this->dietaryFilter->normalizeAllergies(
+            is_array($account?->userProfile?->allergies) ? $account->userProfile->allergies : []
+        );
+        $userDietaryPreferences = $this->dietaryFilter->normalizeDietaryPreferences(
+            is_array($account?->userProfile?->dietaryPreferences) ? $account->userProfile->dietaryPreferences : []
+        );
+
         try {
             $client = $this->neo4j->getClient();
+            $fetchLimit = max($limit * 4, 20);
 
             // Cypher query: Collaborative filtering (users who ordered similar dishes also ordered...)
             $cypher = <<<'CYPHER'
@@ -129,12 +143,14 @@ CYPHER;
 
             $result = $client->run($cypher, [
                 'customerId' => (int) $accountId,
-                'limit' => (int) $limit,
+                'limit' => (int) $fetchLimit,
             ]);
 
+            $neo4jCandidates = [];
             foreach ($result as $record) {
-                $recommendations[] = [
-                    'dishId' => (int) $record->get('dishId'),
+                $dishId = (int) $record->get('dishId');
+                $neo4jCandidates[$dishId] = [
+                    'dishId' => $dishId,
                     'dishName' => (string) $record->get('dishName'),
                     'price' => (float) $record->get('price'),
                     'imageUrl' => (string) ($record->get('imageUrl') ?? ''),
@@ -143,29 +159,68 @@ CYPHER;
                     'source' => 'neo4j_collaborative',
                 ];
             }
+
+            // Đối chiếu MySQL để lọc chính xác món đang còn bán, loại trừ 100% dị ứng và ưu tiên chế độ ăn
+            if (!empty($neo4jCandidates)) {
+                $candidateIds = array_keys($neo4jCandidates);
+                $dbDishes = Dish::with('category')
+                    ->whereIn('ma_mon_an', $candidateIds)
+                    ->where('da_xoa', false)
+                    ->where('hien_thi', true)
+                    ->where('con_ban', true)
+                    ->get()
+                    ->keyBy('ma_mon_an');
+
+                $orderedDishes = collect($candidateIds)
+                    ->map(fn (int $id) => $dbDishes->get($id))
+                    ->filter()
+                    ->values();
+
+                $filteredNeo4jDishes = $this->dietaryFilter->filterAndRank(
+                    $orderedDishes,
+                    $userAllergies,
+                    $userDietaryPreferences,
+                    $limit
+                );
+
+                foreach ($filteredNeo4jDishes as $dish) {
+                    $base = $neo4jCandidates[(int) $dish->ma_mon_an] ?? null;
+                    if ($base) {
+                        $base['allergens'] = $dish->allergens ?? [];
+                        $recommendations[] = $base;
+                    }
+                }
+            }
         } catch (\Throwable $e) {
             Log::warning("Neo4j personalized recommendation failed for customer #{$accountId}: " . $e->getMessage());
         }
 
-        // Graceful Fallback: If customer has no prior orders, return popular dishes
+        // Graceful Fallback: Nếu Neo4j chưa đủ số lượng, bổ sung món an toàn & khớp hồ sơ dinh dưỡng từ MySQL
         if (count($recommendations) < $limit) {
             $existingIds = array_column($recommendations, 'dishId');
-            $supplement = Dish::with('category')
+            $candidateFallback = Dish::with('category')
                 ->where('da_xoa', false)
                 ->where('hien_thi', true)
                 ->where('con_ban', true)
                 ->whereNotIn('ma_mon_an', $existingIds)
                 ->orderBy('ma_mon_an', 'asc')
-                ->limit($limit - count($recommendations))
                 ->get();
 
-            foreach ($supplement as $item) {
+            $filteredFallback = $this->dietaryFilter->filterAndRank(
+                $candidateFallback,
+                $userAllergies,
+                $userDietaryPreferences,
+                $limit - count($recommendations)
+            );
+
+            foreach ($filteredFallback as $item) {
                 $recommendations[] = [
                     'dishId' => (int) $item->dishId,
                     'dishName' => (string) $item->dishName,
                     'price' => (float) $item->price,
                     'imageUrl' => (string) ($item->imageUrl ?? ''),
                     'categoryName' => (string) ($item->category?->categoryName ?? ''),
+                    'allergens' => $item->allergens ?? [],
                     'affinityScore' => 0,
                     'source' => 'trending_supplement',
                 ];

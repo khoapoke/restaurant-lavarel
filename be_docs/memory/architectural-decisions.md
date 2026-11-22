@@ -424,6 +424,23 @@ Tài liệu này lưu trữ các quyết định về kiến trúc, cấu trúc 
     - Mở nút **Xác nhận đã nhận tiền** và chặn bấm **Hoàn tất** khi chưa `PAID` đồng nhất cho mọi đơn `totalAmount > 0` (kể cả `CASH`, `BANK_TRANSFER_QR`, `DELIVERY`, `PICKUP`, `DINE_IN`) tại `AdminOrderTable.jsx`, `AdminOrderDetailModal.jsx`, `AdminOrdersPage.jsx`, `AdminManualPaymentModal.jsx`.
   - **Kiểm thử tự động:** Cập nhật `DineInAndKitchenTest.php` và bổ sung 2 test mới trong `ManualPaymentConfirmationTest.php`, đạt **59/59 tests PASS** + `vite build` xanh 100%.
 
+## ADR-029: Kích Hoạt Lọc Dị Ứng & Hồ Sơ Dinh Dưỡng Không Đổi Schema DB (Weather, Neo4j Personalized & AI Chatbot)
+- **Ngày quyết định:** 2026-11-23
+- **Bối cảnh:**
+  - Người dùng đã lưu được `di_ung` (allergies) và `che_do_an` (`VEGETARIAN`, `LOW_CARB`/`KETO`, `LOW_SUGAR`, `HIGH_PROTEIN`) trong `NGUOI_DUNG`, nhưng trước đó chỉ lọc dị ứng ở gợi ý thời tiết (dính stale cache 15 phút khi đổi hồ sơ), chưa lọc ở Neo4j Personalized và chưa sử dụng `che_do_an` ở bất kỳ luồng gợi ý nào.
+  - Yêu cầu giữ nguyên schema bảng `MON_AN` (không thêm cột/migration mới) và giữ nguyên thực đơn tổng `GET /customer/dishes` (Phương án 1).
+- **Quyết định kỹ thuật:**
+  - **Tạo mới `app/Modules/Menu/Services/DietaryProfileFilter.php`:**
+    - Lọc cứng 100% chất dị ứng (`chat_di_ung`), không bao giờ fallback trả lại món chứa dị ứng.
+    - Đánh giá & xếp hạng theo chế độ dinh dưỡng (`VEGETARIAN`, `LOW_CARB`/`KETO`, `LOW_SUGAR`, `HIGH_PROTEIN`) từ dữ liệu sẵn có (`ten_mon_an`, `mo_ta`, `nguyen_lieu`, `chat_di_ung`), xử lý cả phủ định (`không đường`, `ít đường`, `chay`).
+    - Sinh `profileHash` dùng cho cache key tránh stale cache khi khách cập nhật hồ sơ.
+  - **Áp dụng đồng nhất trên 3 điểm gợi ý thông minh:**
+    1. `MenuService::getWeatherRecommendations()`: Cache key `weather_rec_{lat}_{lon}_{accountId}_{profileHash}`, lọc dị ứng + dinh dưỡng, trả thêm `appliedDietaryPreferences` và cập nhật `weather.advice`.
+    2. `DishRecommendationService::getPersonalizedRecommendations()`: Lọc dị ứng & xếp hạng dinh dưỡng trên cả tập ứng viên Neo4j (buffer `max($limit * 4, 20)`) lẫn nhánh fallback MySQL.
+    3. `GeminiChatbotService`: Bổ sung `di_ung` & `che_do_an` vào System Prompt và nhánh fallback tư vấn món.
+  - **Kiểm thử tự động:** Thêm `tests/Feature/DietaryAndWeatherRecommendationTest.php` (3 test cases), toàn dự án đạt **62/62 tests PASS**.
+
+
 
 
 
