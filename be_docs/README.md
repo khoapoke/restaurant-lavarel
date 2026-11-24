@@ -19,10 +19,11 @@ Mỗi module sở hữu một tài liệu đặc tả độc lập chuẩn Softw
 | **5** | **`Reservation`** | [reservation.md](modules/reservation.md) | 19 APIs *(+1 alias)* | Tìm bàn trống, Đặt bàn trước (Redis Lock 5s), Xung đột khung giờ $\pm 119$ phút, Đặt cọc giờ cao điểm (15 phút), Quản lý bàn ăn & khung giờ. |
 | **6** | **`Payment`** | [payment.md](modules/payment.md) | 10 APIs *(+1 alias)* | Thanh toán 1-1 đơn hàng, VietQR Napas 247, Xác nhận thủ công Staff/Admin, Mock thanh toán, Đối soát, Hoàn tiền, Callback Logs & Webhook. |
 | **7** | **`Report`** | [report.md](modules/report.md) | 5 APIs | Dashboard tổng quan 4 nhóm chỉ số, Doanh thu thực thu, Thống kê đơn hàng, Món ăn bán chạy, Tỷ lệ lấp đầy bàn ăn. |
-| **8** | **`Recommendation`** | [recommendation.md](modules/recommendation.md) | 3 APIs | Đồ thị tri thức Neo4j Bolt, Gợi ý món bán kèm (Market Basket Analysis), Gợi ý cá nhân hóa (Collaborative Filtering) + MySQL Fallback. *(Lưu ý: lọc dị ứng hiện áp dụng tại `Menu` Weather/Filter).* |
+| **8** | **`Recommendation`** | [recommendation.md](modules/recommendation.md) | 3 APIs | Đồ thị tri thức Neo4j Bolt, Gợi ý món bán kèm (Market Basket Analysis), Gợi ý cá nhân hóa (Collaborative Filtering) + Lọc dị ứng/dinh dưỡng & MySQL Fallback. |
 | **9** | **`Chat`** | [chat.md](modules/chat.md) | 13 APIs | Trợ lý ảo Google Gemini AI (`gemini-3.5-flash-lite`) kết hợp bàn giao Nhân viên CSKH trực tuyến (`BOT` → `WAITING_STAFF` → `STAFF_CONNECTED` → `CLOSED`). |
+| **10** | **`Review`** | [review.md](modules/review.md) | 9 APIs | Đánh giá & nhận xét món ăn lưu trên MongoDB (`dish_reviews`), Aggregation Pipeline 1–5 sao, Verified Purchase & phản hồi quản trị. |
 
-*Tổng cộng toàn hệ thống:* **9 Business Modules** với **103 API Endpoints chính** (102 client-facing + 1 webhook cổng thanh toán) và **11 route aliases** tương thích ngược.
+*Tổng cộng toàn hệ thống:* **10 Business Modules** với **112 API Endpoints chính** (111 client-facing + 1 webhook cổng thanh toán) và **11 route aliases** tương thích ngược.
 
 ---
 

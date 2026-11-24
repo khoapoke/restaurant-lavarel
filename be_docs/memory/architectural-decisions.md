@@ -440,6 +440,29 @@ Tài liệu này lưu trữ các quyết định về kiến trúc, cấu trúc 
     3. `GeminiChatbotService`: Bổ sung `di_ung` & `che_do_an` vào System Prompt và nhánh fallback tư vấn món.
   - **Kiểm thử tự động:** Thêm `tests/Feature/DietaryAndWeatherRecommendationTest.php` (3 test cases), toàn dự án đạt **62/62 tests PASS**.
 
+## ADR-030: Tích Hợp Hạ Tầng MongoDB 7 (Docker + `ext-mongodb` + `MongoClientService`) Cho Tính Năng Đánh Giá Món Ăn
+- **Ngày quyết định:** 2026-11-23
+- **Bối cảnh:**
+  - Hệ thống cần mở rộng mô hình Polyglot Persistence sang 5 CSDL (MySQL + Redis + Neo4j + Meilisearch + MongoDB) để lưu trữ tính năng nhận xét & đánh giá món ăn (`restaurant_reviews`) có cấu trúc linh hoạt (rating chi tiết, mảng ảnh, thẻ cảm nhận, phản hồi của quán).
+  - Môi trường Laravel chạy trên Windows Laragon (`PHP 8.3.33 ZTS vs16 x64`, `laravel/framework: ^13.17`).
+- **Quyết định kỹ thuật:**
+  - **Docker ([docker-compose.yml](../../docker-compose.yml)):** Thêm `mongo:7` (`restaurant-mongodb`, port `27017`, `--wiredTigerCacheSizeGB 0.25`, volume `mongodb_data`) và giao diện web `mongo-express` (`restaurant-mongo-express`, port `8081`).
+  - **PHP Driver & Library:** Cài `php_mongodb.dll` bản chính thức `2.5.8 (8.3-ts-vs16-x86_64)` vào Laragon PHP `ext/`, bật `extension=mongodb` trong `php.ini`, và cài `mongodb/mongodb: ^2.5` qua Composer (không xung đột Laravel 13).
+  - **Lớp kết nối dùng chung:** Tạo `config/mongodb.php` và `app/Modules/Core/Services/MongoClientService.php` (`getClient()`, `getDatabase()`, `collection()`, `ping()`), giữ nguyên 100% các luồng MySQL/SQLite hiện có (**62/62 tests PASS**, `MongoClientService::ping()` kết nối `true` tới `restaurant_reviews`).
+
+## ADR-031: Xây Dựng Module 10 `Review` (9 APIs Đánh Giá Món Ăn Trên MongoDB)
+- **Ngày quyết định:** 2026-11-24
+- **Bối cảnh:**
+  - Xây dựng trọn bộ RESTful APIs cho tính năng đánh giá & nhận xét món ăn lưu trữ trên MongoDB (`restaurant_reviews.dish_reviews`) để Frontend tích hợp giao diện trang Chi tiết món và trang Quản trị Đánh giá.
+  - Thống nhất phương án **1A + 2A**: Mọi khách đã đăng nhập đều được đánh giá (1 lần/món, có thể sửa/xóa; tự đối chiếu đơn `COMPLETED` trong MySQL để gắn `isVerifiedPurchase`); giữ API Menu độc lập, dùng riêng `GET /customer/dishes/{dishId}/reviews` trả kèm `summary` (Aggregation Pipeline).
+- **Quyết định kỹ thuật:**
+  - **Cấu trúc Module (`app/Modules/Review/`):** `ReviewRepository`, `ReviewService`, `Customer\ReviewController`, `Admin\ReviewController`, 4 Form Requests, `Routes/api.php`, và lệnh seed `mongodb:seed-reviews`.
+  - **MongoDB Indexes & Aggregation:** Tạo index `idx_dish_status_created`, `uniq_account_dish` (unique), `idx_created_desc`; tính `averageRating` & `ratingBreakdown` (1–5 sao) bằng `$match` + `$group` Aggregation Pipeline.
+  - **Bảo mật & An toàn:** Validate định dạng 24-hex `ObjectId` trả `404` chuẩn, chống IDOR (`403`), chống đánh giá trùng (`409`), graceful fallback cho public read khi MongoDB tắt và trả `503` cho thao tác ghi.
+  - **Đặc tả cho FE & Testing:** Khởi tạo `be_docs/modules/review.md` đầy đủ schema JSON mẫu và `tests/Feature/ReviewModuleTest.php` (4 test cases phủ đủ 9 APIs).
+
+
+
 
 
 
