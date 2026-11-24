@@ -13,6 +13,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Routing\Exception\RouteNotFoundException;
 use App\Modules\Recommendation\Commands\SyncGraphDataCommand;
+use App\Modules\Review\Commands\SeedReviewsCommand;
 use App\Modules\Core\Commands\MakeModuleCommand;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -24,8 +25,8 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withCommands([
         SyncGraphDataCommand::class,
-        
-        MakeModuleCommand::class
+        SeedReviewsCommand::class,
+        MakeModuleCommand::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // 1. Never redirect guests to web login in API mode

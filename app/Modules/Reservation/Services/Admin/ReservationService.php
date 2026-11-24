@@ -206,6 +206,23 @@ class ReservationService
             $resTime = Carbon::parse($reservation->thoi_gian);
             $startTime = $resTime->copy()->subMinutes(119);
             $endTime = $resTime->copy()->addMinutes(119);
+            $diffFromNow = now()->diffInMinutes($resTime, false);
+
+            // Kiểm tra nếu bàn đang OCCUPIED (có khách vãng lai đang ngồi ăn) và giờ đặt nằm trong vòng ±119 phút so với hiện tại
+            $hasActiveWalkInOrder = Order::where('ma_ban', $reservation->ma_ban)
+                ->where('loai_don_hang', OrderFulfillmentType::DINE_IN->value)
+                ->whereNotIn('trang_thai', [
+                    OrderStatus::COMPLETED->value,
+                    OrderStatus::CANCELLED->value,
+                ])
+                ->exists();
+
+            if ((($table && $table->trang_thai === TableStatus::OCCUPIED) || $hasActiveWalkInOrder) && $diffFromNow <= 119 && $diffFromNow >= -119) {
+                throw new HttpException(
+                    409,
+                    "Bàn #{$reservation->ma_ban} hiện đang có khách ngồi dùng bữa (OCCUPIED), không thể duyệt gán cho lịch đặt lúc " . $resTime->format('H:i d/m') . " (cách dưới 2 tiếng). Vui lòng chọn gán sang một bàn trống khác!"
+                );
+            }
 
             // Kiểm tra trùng khung giờ với lượt đặt CONFIRMED hoặc OCCUPIED khác
             $hasOverlappingConfirmed = Reservation::where('ma_ban', $reservation->ma_ban)
@@ -238,6 +255,25 @@ class ReservationService
         // 3. Khi khách đến nhận bàn (OCCUPIED) -> Tự động đồng bộ bàn ăn sang OCCUPIED & khởi tạo phiên DINE_IN + QR nếu chưa có
         $activeOrderData = null;
         if ($targetStatus === ReservationStatus::OCCUPIED) {
+            if ($reservation->ma_ban) {
+                $existingActiveOrder = Order::where('ma_ban', $reservation->ma_ban)
+                    ->where('loai_don_hang', OrderFulfillmentType::DINE_IN->value)
+                    ->whereNotIn('trang_thai', [
+                        OrderStatus::COMPLETED->value,
+                        OrderStatus::CANCELLED->value,
+                    ])
+                    ->latest('ma_don_hang')
+                    ->first();
+
+                // Nếu đơn đặt bàn này chưa ở trạng thái OCCUPIED mà bàn đã OCCUPIED hoặc đã có đơn DINE_IN của khách khác -> Chặn gộp nhầm đơn
+                if ($reservation->trang_thai !== ReservationStatus::OCCUPIED && (($table && $table->trang_thai === TableStatus::OCCUPIED) || $existingActiveOrder)) {
+                    throw new HttpException(
+                        409,
+                        "Bàn #{$reservation->ma_ban} hiện đang có khách khác ngồi dùng bữa chưa thanh toán. Vui lòng hoàn tất trả bàn đó hoặc đổi sang bàn trống khác trước khi cho khách nhận bàn!"
+                    );
+                }
+            }
+
             if ($table && $table->trang_thai !== TableStatus::MAINTENANCE) {
                 $table->trang_thai = TableStatus::OCCUPIED;
                 $table->save();

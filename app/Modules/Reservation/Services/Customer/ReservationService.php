@@ -65,9 +65,13 @@ class ReservationService
 
         $startTime = $reservationTime->copy()->subMinutes(119);
         $endTime = $reservationTime->copy()->addMinutes(119);
+        $isImminentSlot = now()->diffInMinutes($reservationTime, false) <= 119;
 
         return DiningTable::where('suc_chua', '>=', $guestCount)
             ->where('trang_thai', '!=', TableStatus::MAINTENANCE)
+            ->when($isImminentSlot, function ($q) {
+                $q->where('trang_thai', '!=', TableStatus::OCCUPIED);
+            })
             ->whereDoesntHave('reservations', function ($query) use ($startTime, $endTime) {
                 $query->where(function ($subQ) {
                     $subQ->whereIn('trang_thai', [
@@ -165,6 +169,9 @@ class ReservationService
                 }
                 if ($table->trang_thai === TableStatus::MAINTENANCE) {
                     throw new HttpException(400, 'Selected table is currently under maintenance');
+                }
+                if ($table->trang_thai === TableStatus::OCCUPIED && now()->diffInMinutes($reservationTime, false) <= 119) {
+                    throw new HttpException(409, 'Bàn ăn này hiện đang có khách dùng bữa tại chỗ. Vui lòng chọn bàn trống khác hoặc chọn khung giờ cách hiện tại trên 2 tiếng.');
                 }
 
                 // 2. Kiểm tra sức chứa bàn

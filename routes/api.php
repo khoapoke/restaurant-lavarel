@@ -37,6 +37,9 @@ $registerModuleRoutes = function () {
     // 9. Chat Module (AI Chatbot & Live Staff Support)
     require app_path('Modules/Chat/Routes/api.php');
 
+    // 10. Review Module (MongoDB Dish Reviews & Ratings)
+    require app_path('Modules/Review/Routes/api.php');
+
     // Authenticated user test route
     Route::middleware('auth:sanctum')->get('/user', function (Request $request) {
         return $request->user();

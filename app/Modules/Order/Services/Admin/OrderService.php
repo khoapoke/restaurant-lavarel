@@ -280,6 +280,47 @@ class OrderService
                 return $activeOrder->load('diningTable');
             }
 
+            // Chặn mở bàn vãng lai nếu bàn đang có đơn đặt bàn (PENDING / PENDING_DEPOSIT / CONFIRMED) trong vòng 2 tiếng tới
+            $windowStart = now()->subMinutes(59);
+            $windowEnd = now()->addMinutes(119);
+            $imminentReservation = \App\Modules\Reservation\Models\Reservation::where('ma_ban', $tableId)
+                ->where(function ($q) {
+                    $q->whereIn('trang_thai', [
+                        \App\Modules\Core\Enums\ReservationStatus::PENDING->value,
+                        \App\Modules\Core\Enums\ReservationStatus::CONFIRMED->value,
+                    ])->orWhere(function ($depositQ) {
+                        $depositQ->where('trang_thai', \App\Modules\Core\Enums\ReservationStatus::PENDING_DEPOSIT->value)
+                            ->where('han_chot_coc', '>', now());
+                    });
+                })
+                ->whereBetween('thoi_gian', [$windowStart, $windowEnd])
+                ->orderBy('thoi_gian')
+                ->first();
+
+            if ($imminentReservation) {
+                $resStatus = $imminentReservation->trang_thai instanceof \App\Modules\Core\Enums\ReservationStatus
+                    ? $imminentReservation->trang_thai
+                    : \App\Modules\Core\Enums\ReservationStatus::tryFrom((string) $imminentReservation->trang_thai);
+                $statusLabel = match ($resStatus) {
+                    \App\Modules\Core\Enums\ReservationStatus::CONFIRMED => 'đã duyệt giữ chỗ',
+                    \App\Modules\Core\Enums\ReservationStatus::PENDING_DEPOSIT => 'đang chờ thanh toán cọc',
+                    default => 'đang chờ duyệt',
+                };
+                $timeStr = \Carbon\Carbon::parse($imminentReservation->thoi_gian)->format('H:i d/m/Y');
+
+                throw new HttpException(
+                    409,
+                    "Không thể mở bàn vãng lai! Bàn này đang có đơn đặt bàn #{$imminentReservation->ma_dat_ban} ({$statusLabel}) lúc {$timeStr}. Vui lòng vào Quản lý Đặt bàn để xử lý (Duyệt/Đổi bàn/Từ chối) trước."
+                );
+            }
+
+            if ($table->trang_thai === TableStatus::RESERVED) {
+                throw new HttpException(
+                    409,
+                    'Bàn này đang ở trạng thái Đã đặt trước (RESERVED). Nếu khách đặt bàn đã đến, vui lòng bấm "Vào bàn" tại màn hình Quản lý Đặt bàn.'
+                );
+            }
+
             // Update table status to OCCUPIED
             $table->trang_thai = TableStatus::OCCUPIED;
             $table->save();

@@ -132,6 +132,30 @@ class TableService
             throw new HttpException(422, 'Invalid table status: ' . $statusName);
         }
 
+        if ($matched === TableStatus::OCCUPIED && $table->trang_thai !== TableStatus::OCCUPIED) {
+            $imminentRes = Reservation::where('ma_ban', $tableId)
+                ->where(function ($q) {
+                    $q->whereIn('trang_thai', [
+                        ReservationStatus::PENDING->value,
+                        ReservationStatus::CONFIRMED->value,
+                    ])->orWhere(function ($depositQ) {
+                        $depositQ->where('trang_thai', ReservationStatus::PENDING_DEPOSIT->value)
+                            ->where('han_chot_coc', '>', now());
+                    });
+                })
+                ->whereBetween('thoi_gian', [now()->subMinutes(59), now()->addMinutes(119)])
+                ->orderBy('thoi_gian')
+                ->first();
+
+            if ($imminentRes) {
+                $timeStr = \Carbon\Carbon::parse($imminentRes->thoi_gian)->format('H:i d/m');
+                throw new HttpException(
+                    409,
+                    "Bàn này đang có đơn đặt bàn #{$imminentRes->ma_dat_ban} vào lúc {$timeStr}. Vui lòng xử lý hoặc bấm 'Vào bàn' tại mục Quản lý Đặt bàn!"
+                );
+            }
+        }
+
         $table->trang_thai = $matched;
         $table->save();
 

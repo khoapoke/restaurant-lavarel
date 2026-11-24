@@ -13,6 +13,7 @@
         "laravel/tinker": "^3.0",
         "laudis/neo4j-php-client": "^3.7",
         "meilisearch/meilisearch-php": "^1.17",
+        "mongodb/mongodb": "^2.5",
         "predis/predis": "^3.7"
     },
     "require-dev": {
