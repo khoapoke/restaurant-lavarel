@@ -33,6 +33,37 @@ class ReviewController extends BaseController
     }
 
     /**
+     * Admin/Staff: Lọc riêng danh sách bình luận tục tĩu / sử dụng ngôn từ không phù hợp (REV-10).
+     */
+    public function flagged(Request $request): JsonResponse
+    {
+        $result = $this->reviewService->getFlaggedReviews($request->all());
+
+        return $this->successResponse(
+            $result,
+            'Lọc danh sách bình luận chứa ngôn từ không phù hợp thành công.',
+            200
+        );
+    }
+
+    /**
+     * Admin/Staff: Ẩn hàng loạt toàn bộ bình luận tục tĩu/không phù hợp đang hiển thị (REV-11).
+     */
+    public function autoHideFlagged(Request $request): JsonResponse
+    {
+        $severityInput = $request->input('severities', $request->input('severity'));
+        $result = $this->reviewService->autoHideFlaggedReviews($severityInput);
+
+        return $this->successResponse(
+            $result,
+            $result['hiddenCount'] > 0
+                ? "Đã tự động ẩn {$result['hiddenCount']} bình luận chứa ngôn từ không phù hợp."
+                : 'Không có bình luận vi phạm nào đang hiển thị cần ẩn.',
+            200
+        );
+    }
+
+    /**
      * Admin/Staff: Phản hồi đánh giá của khách hàng (REV-07).
      */
     public function reply(string $reviewId, ReplyReviewRequest $request): JsonResponse

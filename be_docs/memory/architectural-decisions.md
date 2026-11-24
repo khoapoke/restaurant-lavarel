@@ -474,6 +474,16 @@ Tài liệu này lưu trữ các quyết định về kiến trúc, cấu trúc 
     - Không override `DB_CONNECTION`/`DB_DATABASE` trong `docker-compose.yml` để `docker compose exec app php artisan test` vẫn ăn cấu hình SQLite `:memory:` trong `phpunit.xml`.
   - **Dọn sạch Laragon Windows:** Comment `;extension=mongodb` trong `php.ini` Laragon và xóa `php_mongodb.dll` bị chặn để `php artisan test` trên Windows chạy sạch 100% (0 popup, 0 warning); tạo user MySQL riêng `laravel_docker@'%'` chỉ có quyền trên database `restaurant_laravel`.
 
+## ADR-033: Bổ Sung Hệ Thống Lọc & Kiểm Duyệt Bình Luận Tục Tĩu (`REV-10`, `REV-11` — Phương Án 1A + 2A)
+- **Ngày quyết định:** 2026-11-24
+- **Bối cảnh:**
+  - Cần bổ sung API cho Admin/Staff lọc riêng các bình luận chứa ngôn từ tục tĩu, xúc phạm hoặc spam không phù hợp trong collection MongoDB `dish_reviews`, đồng thời bảo vệ trang công khai khỏi ngôn từ chửi thề nặng.
+- **Quyết định kỹ thuật:**
+  - **Rule Engine nội bộ (Phương án 2A):** Tạo `config/review_moderation.php` và `app/Modules/Review/Services/ReviewModerationService.php` hỗ trợ kiểm tra tiếng Việt có dấu (tránh bắt nhầm từ ẩm thực như `bún`, `đủ`, `lớn`, `cắt`, `500cc`), cụm từ không dấu/teencode/tiếng Anh theo ranh giới từ Unicode, khử ký tự lách luật (`đ.m`, `v*l`, `f*ck`), và phát hiện spam URL. Phân 3 mức độ `LOW` / `MEDIUM` / `HIGH` và 3 nhóm `PROFANITY` / `INSULT` / `SPAM`.
+  - **Cơ chế tự động gắn cờ + tự ẩn mức `HIGH` (Phương án 1A):** Khi khách tạo (`REV-02`) hoặc sửa (`REV-04`) đánh giá, hệ thống lưu object nhúng `moderation` vào MongoDB; nếu `severity = HIGH` tự đặt `status = HIDDEN` ngay lập tức. Với document cũ chưa có `moderation`, tự động backfill qua `syncUnmoderatedReviews()`.
+  - **APIs quản trị mới:** Thêm `GET /api/v1/admin/reviews/flagged` (`REV-10`), `POST /api/v1/admin/reviews/flagged/auto-hide` (`REV-11`), mở rộng `REV-06` (`?isFlagged`, `?severity`, `?category`, `stats.flaggedCount`), và thêm tùy chọn `--with-flagged` vào `php artisan mongodb:seed-reviews`.
+  - **Kiểm thử tự động:** Bổ sung 2 Feature Tests kiểm chứng lọc từ tục tĩu, chống bắt nhầm ẩm thực, chặn sửa lén sang từ tục và ẩn hàng loạt (**68/68 tests PASS, 407 assertions**).
+
 
 
 

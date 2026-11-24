@@ -49,6 +49,10 @@ class ReviewRepository
             ['createdAt' => -1],
             ['name' => 'idx_created_desc']
         );
+        $col->createIndex(
+            ['moderation.isFlagged' => 1, 'moderation.severity' => 1, 'createdAt' => -1],
+            ['name' => 'idx_moderation_flagged']
+        );
 
         $this->indexesEnsured = true;
     }
@@ -230,7 +234,7 @@ class ReviewRepository
     /**
      * Thống kê tổng quan đánh giá toàn hệ thống cho Admin bằng MongoDB Aggregation Pipeline.
      *
-     * @return array{totalReviews: int, visibleCount: int, hiddenCount: int, repliedCount: int, averageRating: float}
+     * @return array{totalReviews: int, visibleCount: int, hiddenCount: int, repliedCount: int, flaggedCount: int, averageRating: float}
      */
     public function getGlobalStats(): array
     {
@@ -248,6 +252,9 @@ class ReviewRepository
                     'repliedCount' => [
                         '$sum' => ['$cond' => [['$ne' => ['$adminReply', null]], 1, 0]],
                     ],
+                    'flaggedCount' => [
+                        '$sum' => ['$cond' => [['$eq' => ['$moderation.isFlagged', true]], 1, 0]],
+                    ],
                     'averageRating' => ['$avg' => '$rating'],
                 ],
             ],
@@ -259,6 +266,7 @@ class ReviewRepository
                 'visibleCount' => (int) ($row['visibleCount'] ?? 0),
                 'hiddenCount' => (int) ($row['hiddenCount'] ?? 0),
                 'repliedCount' => (int) ($row['repliedCount'] ?? 0),
+                'flaggedCount' => (int) ($row['flaggedCount'] ?? 0),
                 'averageRating' => round((float) ($row['averageRating'] ?? 0), 1),
             ];
         }
@@ -268,8 +276,135 @@ class ReviewRepository
             'visibleCount' => 0,
             'hiddenCount' => 0,
             'repliedCount' => 0,
+            'flaggedCount' => 0,
             'averageRating' => 0.0,
         ];
+    }
+
+    /**
+     * Thống kê chi tiết các bình luận bị gắn cờ tục tĩu/không phù hợp bằng MongoDB Aggregation Pipeline.
+     *
+     * @return array{
+     *   totalFlagged: int,
+     *   highCount: int,
+     *   mediumCount: int,
+     *   lowCount: int,
+     *   visibleFlaggedCount: int,
+     *   hiddenFlaggedCount: int
+     * }
+     */
+    public function getFlaggedSummary(): array
+    {
+        $cursor = $this->collection()->aggregate([
+            [
+                '$match' => [
+                    'moderation.isFlagged' => true,
+                ],
+            ],
+            [
+                '$group' => [
+                    '_id' => null,
+                    'totalFlagged' => ['$sum' => 1],
+                    'highCount' => [
+                        '$sum' => ['$cond' => [['$eq' => ['$moderation.severity', 'HIGH']], 1, 0]],
+                    ],
+                    'mediumCount' => [
+                        '$sum' => ['$cond' => [['$eq' => ['$moderation.severity', 'MEDIUM']], 1, 0]],
+                    ],
+                    'lowCount' => [
+                        '$sum' => ['$cond' => [['$eq' => ['$moderation.severity', 'LOW']], 1, 0]],
+                    ],
+                    'visibleFlaggedCount' => [
+                        '$sum' => ['$cond' => [['$eq' => ['$status', 'VISIBLE']], 1, 0]],
+                    ],
+                    'hiddenFlaggedCount' => [
+                        '$sum' => ['$cond' => [['$eq' => ['$status', 'HIDDEN']], 1, 0]],
+                    ],
+                ],
+            ],
+        ]);
+
+        foreach ($cursor as $row) {
+            return [
+                'totalFlagged' => (int) ($row['totalFlagged'] ?? 0),
+                'highCount' => (int) ($row['highCount'] ?? 0),
+                'mediumCount' => (int) ($row['mediumCount'] ?? 0),
+                'lowCount' => (int) ($row['lowCount'] ?? 0),
+                'visibleFlaggedCount' => (int) ($row['visibleFlaggedCount'] ?? 0),
+                'hiddenFlaggedCount' => (int) ($row['hiddenFlaggedCount'] ?? 0),
+            ];
+        }
+
+        return [
+            'totalFlagged' => 0,
+            'highCount' => 0,
+            'mediumCount' => 0,
+            'lowCount' => 0,
+            'visibleFlaggedCount' => 0,
+            'hiddenFlaggedCount' => 0,
+        ];
+    }
+
+    /**
+     * Tìm các bình luận cũ trong MongoDB chưa có trường moderation hoặc đã chấm bằng
+     * phiên bản từ điển cũ (dictHash khác hiện tại) để tự động quét lại.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function findUnmoderated(?string $currentDictHash = null, int $limit = 200): array
+    {
+        $filter = ['moderation' => ['$exists' => false]];
+        if (!empty($currentDictHash)) {
+            $filter = [
+                '$or' => [
+                    ['moderation' => ['$exists' => false]],
+                    ['moderation.dictHash' => ['$ne' => $currentDictHash]],
+                ],
+            ];
+        }
+
+        $cursor = $this->collection()->find(
+            $filter,
+            ['limit' => max(1, $limit)]
+        );
+
+        $items = [];
+        foreach ($cursor as $doc) {
+            $items[] = $this->normalizeDocument($doc);
+        }
+
+        return $items;
+    }
+
+    /**
+     * Ẩn hàng loạt (VISIBLE -> HIDDEN) các bình luận bị gắn cờ vi phạm.
+     *
+     * @param array<int, string>|null $severities
+     */
+    public function bulkHideFlagged(?array $severities = null): int
+    {
+        $filter = [
+            'moderation.isFlagged' => true,
+            'status' => 'VISIBLE',
+        ];
+
+        if (!empty($severities)) {
+            $filter['moderation.severity'] = [
+                '$in' => array_values(array_unique(array_map('strtoupper', $severities))),
+            ];
+        }
+
+        $result = $this->collection()->updateMany(
+            $filter,
+            [
+                '$set' => [
+                    'status' => 'HIDDEN',
+                    'updatedAt' => now()->toIso8601String(),
+                ],
+            ]
+        );
+
+        return (int) $result->getModifiedCount();
     }
 
     /**
@@ -317,6 +452,28 @@ class ReviewRepository
             }
         }
 
+        if (array_key_exists('isFlagged', $filters) && $filters['isFlagged'] !== null) {
+            if ((bool) $filters['isFlagged']) {
+                $query['moderation.isFlagged'] = true;
+            } else {
+                $query['moderation.isFlagged'] = ['$ne' => true];
+            }
+        }
+
+        if (!empty($filters['severity'])) {
+            if (is_array($filters['severity'])) {
+                $query['moderation.severity'] = [
+                    '$in' => array_values(array_unique(array_map('strtoupper', $filters['severity']))),
+                ];
+            } else {
+                $query['moderation.severity'] = strtoupper(trim((string) $filters['severity']));
+            }
+        }
+
+        if (!empty($filters['category'])) {
+            $query['moderation.categories'] = strtoupper(trim((string) $filters['category']));
+        }
+
         if (!empty($filters['search'])) {
             $escaped = preg_quote(trim((string) $filters['search']), '/');
             $regex = new Regex($escaped, 'i');
@@ -355,6 +512,18 @@ class ReviewRepository
             ];
         }
 
+        $modArr = !empty($raw['moderation']) ? (array) $raw['moderation'] : [];
+        $moderation = [
+            'isFlagged' => (bool) ($modArr['isFlagged'] ?? false),
+            'severity' => (string) ($modArr['severity'] ?? ReviewModerationService::SEVERITY_NONE),
+            'categories' => array_values(array_map('strval', (array) ($modArr['categories'] ?? []))),
+            'matchedTerms' => array_values(array_map('strval', (array) ($modArr['matchedTerms'] ?? []))),
+            'reason' => isset($modArr['reason']) && $modArr['reason'] !== null ? (string) $modArr['reason'] : null,
+            'checkedBy' => (string) ($modArr['checkedBy'] ?? 'RULE_ENGINE'),
+            'dictHash' => (string) ($modArr['dictHash'] ?? ''),
+            'checkedAt' => (string) ($modArr['checkedAt'] ?? ''),
+        ];
+
         return [
             'reviewId' => (string) $rawId,
             'dishId' => (int) ($raw['dishId'] ?? 0),
@@ -368,6 +537,7 @@ class ReviewRepository
             'tags' => array_values(array_map('strval', (array) $tagsRaw)),
             'images' => array_values(array_map('strval', (array) $imagesRaw)),
             'status' => (string) ($raw['status'] ?? 'VISIBLE'),
+            'moderation' => $moderation,
             'adminReply' => $adminReply,
             'createdAt' => (string) ($raw['createdAt'] ?? ''),
             'updatedAt' => (string) ($raw['updatedAt'] ?? ''),

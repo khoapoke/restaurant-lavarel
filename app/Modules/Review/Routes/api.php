@@ -17,9 +17,11 @@ Route::prefix('customer')->middleware(['auth:sanctum', 'account.active', 'role:C
     Route::delete('/reviews/{reviewId}', [CustomerReviewController::class, 'destroy']);
 });
 
-// 3. Admin & Staff Review Moderation APIs (REV-06 -> REV-09)
+// 3. Admin & Staff Review Moderation APIs (REV-06 -> REV-11)
 Route::prefix('admin/reviews')->middleware(['auth:sanctum', 'account.active', 'role:ADMIN,STAFF'])->group(function () {
     Route::get('/', [AdminReviewController::class, 'index']);
+    Route::get('/flagged', [AdminReviewController::class, 'flagged']);
+    Route::post('/flagged/auto-hide', [AdminReviewController::class, 'autoHideFlagged']);
     Route::post('/{reviewId}/reply', [AdminReviewController::class, 'reply']);
     Route::patch('/{reviewId}/visibility', [AdminReviewController::class, 'toggleVisibility']);
     Route::delete('/{reviewId}', [AdminReviewController::class, 'destroy']);

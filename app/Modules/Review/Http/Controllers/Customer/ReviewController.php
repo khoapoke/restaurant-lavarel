@@ -43,9 +43,14 @@ class ReviewController extends BaseController
             $request->validated()
         );
 
+        $isAutoHidden = ($review['status'] ?? 'VISIBLE') === 'HIDDEN'
+            && !empty($review['moderation']['isFlagged']);
+
         return $this->successResponse(
             $review,
-            'Gửi đánh giá món ăn thành công.',
+            $isAutoHidden
+                ? 'Đánh giá đã được ghi nhận và tạm ẩn để quản trị viên kiểm duyệt do chứa ngôn từ chưa phù hợp.'
+                : 'Gửi đánh giá món ăn thành công.',
             201
         );
     }
@@ -78,9 +83,14 @@ class ReviewController extends BaseController
             $request->validated()
         );
 
+        $isAutoHidden = ($review['status'] ?? 'VISIBLE') === 'HIDDEN'
+            && !empty($review['moderation']['isFlagged']);
+
         return $this->successResponse(
             $review,
-            'Cập nhật đánh giá thành công.',
+            $isAutoHidden
+                ? 'Đánh giá đã được cập nhật và tạm ẩn để quản trị viên kiểm duyệt do chứa ngôn từ chưa phù hợp.'
+                : 'Cập nhật đánh giá thành công.',
             200
         );
     }

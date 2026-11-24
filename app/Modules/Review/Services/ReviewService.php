@@ -12,10 +12,12 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 class ReviewService
 {
     protected ReviewRepository $repository;
+    protected ReviewModerationService $moderationService;
 
-    public function __construct(ReviewRepository $repository)
+    public function __construct(ReviewRepository $repository, ReviewModerationService $moderationService)
     {
         $this->repository = $repository;
+        $this->moderationService = $moderationService;
     }
 
     /**
@@ -132,6 +134,11 @@ class ReviewService
             }
             $customerName = $account->userProfile?->ho_ten ?: $account->ten_dang_nhap;
 
+            $comment = trim((string) $data['comment']);
+            $tags = $this->sanitizeStringArray($data['tags'] ?? []);
+            $moderation = $this->moderationService->analyze($comment, $tags);
+            $status = $this->moderationService->shouldAutoHide($moderation) ? 'HIDDEN' : 'VISIBLE';
+
             $nowIso = now()->toIso8601String();
             $payload = [
                 'dishId' => $dishId,
@@ -141,10 +148,11 @@ class ReviewService
                 'orderId' => $verifiedOrderId,
                 'isVerifiedPurchase' => $verifiedOrderId !== null,
                 'rating' => (int) $data['rating'],
-                'comment' => trim((string) $data['comment']),
-                'tags' => $this->sanitizeStringArray($data['tags'] ?? []),
+                'comment' => $comment,
+                'tags' => $tags,
                 'images' => $this->sanitizeStringArray($data['images'] ?? []),
-                'status' => 'VISIBLE',
+                'status' => $status,
+                'moderation' => $moderation,
                 'adminReply' => null,
                 'createdAt' => $nowIso,
                 'updatedAt' => $nowIso,
@@ -206,17 +214,33 @@ class ReviewService
 
             $fields = ['updatedAt' => now()->toIso8601String()];
 
+            $contentChanged = false;
+            $effectiveComment = (string) ($review['comment'] ?? '');
+            $effectiveTags = (array) ($review['tags'] ?? []);
+
             if (array_key_exists('rating', $data) && $data['rating'] !== null) {
                 $fields['rating'] = (int) $data['rating'];
             }
             if (array_key_exists('comment', $data) && $data['comment'] !== null) {
-                $fields['comment'] = trim((string) $data['comment']);
+                $effectiveComment = trim((string) $data['comment']);
+                $fields['comment'] = $effectiveComment;
+                $contentChanged = true;
             }
             if (array_key_exists('tags', $data)) {
-                $fields['tags'] = $this->sanitizeStringArray($data['tags'] ?? []);
+                $effectiveTags = $this->sanitizeStringArray($data['tags'] ?? []);
+                $fields['tags'] = $effectiveTags;
+                $contentChanged = true;
             }
             if (array_key_exists('images', $data)) {
                 $fields['images'] = $this->sanitizeStringArray($data['images'] ?? []);
+            }
+
+            if ($contentChanged) {
+                $moderation = $this->moderationService->analyze($effectiveComment, $effectiveTags);
+                $fields['moderation'] = $moderation;
+                if ($this->moderationService->shouldAutoHide($moderation)) {
+                    $fields['status'] = 'HIDDEN';
+                }
             }
 
             $updated = $this->repository->update($reviewId, $fields);
@@ -287,12 +311,35 @@ class ReviewService
                 $filters['hasReply'] = $hasReply;
             }
         }
+        if (isset($params['isFlagged']) && $params['isFlagged'] !== '') {
+            $isFlagged = filter_var($params['isFlagged'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            if ($isFlagged !== null) {
+                $filters['isFlagged'] = $isFlagged;
+            }
+        }
+        if (!empty($params['severity'])) {
+            $severities = $this->parseSeverities($params['severity']);
+            if (!empty($severities)) {
+                $filters['severity'] = count($severities) === 1 ? $severities[0] : $severities;
+            }
+        }
+        if (!empty($params['category'])) {
+            $catUpper = strtoupper(trim((string) $params['category']));
+            if (in_array($catUpper, [
+                ReviewModerationService::CATEGORY_PROFANITY,
+                ReviewModerationService::CATEGORY_INSULT,
+                ReviewModerationService::CATEGORY_SPAM,
+            ], true)) {
+                $filters['category'] = $catUpper;
+            }
+        }
         $search = $params['search'] ?? $params['keyword'] ?? null;
         if (!empty($search)) {
             $filters['search'] = trim((string) $search);
         }
 
         try {
+            $this->syncUnmoderatedReviews();
             $paginated = $this->repository->paginate($filters, ['createdAt' => -1], $page, $perPage);
             $stats = $this->repository->getGlobalStats();
 
@@ -305,6 +352,151 @@ class ReviewService
             Log::error('MongoDB getAdminReviews failed: ' . $e->getMessage());
             throw new HttpException(503, 'Dịch vụ đánh giá (MongoDB) tạm thời không khả dụng.');
         }
+    }
+
+    /**
+     * Admin/Staff: Lọc riêng danh sách bình luận tục tĩu / sử dụng ngôn từ không phù hợp (REV-10).
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function getFlaggedReviews(array $params = []): array
+    {
+        $page = max(1, (int) ($params['page'] ?? 1));
+        $perPage = max(1, min(50, (int) ($params['perPage'] ?? 10)));
+
+        $filters = [
+            'isFlagged' => true,
+        ];
+
+        if (!empty($params['dishId']) && is_numeric($params['dishId'])) {
+            $filters['dishId'] = (int) $params['dishId'];
+        }
+        if (!empty($params['severity'])) {
+            $severities = $this->parseSeverities($params['severity']);
+            if (!empty($severities)) {
+                $filters['severity'] = count($severities) === 1 ? $severities[0] : $severities;
+            }
+        }
+        if (!empty($params['category'])) {
+            $catUpper = strtoupper(trim((string) $params['category']));
+            if (in_array($catUpper, [
+                ReviewModerationService::CATEGORY_PROFANITY,
+                ReviewModerationService::CATEGORY_INSULT,
+                ReviewModerationService::CATEGORY_SPAM,
+            ], true)) {
+                $filters['category'] = $catUpper;
+            }
+        }
+
+        $onlyVisible = filter_var($params['onlyVisible'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if ($onlyVisible === true) {
+            $filters['status'] = 'VISIBLE';
+        } elseif (!empty($params['status'])) {
+            $statusUpper = strtoupper(trim((string) $params['status']));
+            if (in_array($statusUpper, ['VISIBLE', 'HIDDEN'], true)) {
+                $filters['status'] = $statusUpper;
+            }
+        }
+
+        $search = $params['search'] ?? $params['keyword'] ?? null;
+        if (!empty($search)) {
+            $filters['search'] = trim((string) $search);
+        }
+
+        try {
+            $this->syncUnmoderatedReviews();
+            $paginated = $this->repository->paginate($filters, ['createdAt' => -1], $page, $perPage);
+            $summary = $this->repository->getFlaggedSummary();
+
+            return [
+                'summary' => $summary,
+                'items' => $paginated['items'],
+                'pagination' => $paginated['pagination'],
+            ];
+        } catch (\Throwable $e) {
+            Log::error('MongoDB getFlaggedReviews failed: ' . $e->getMessage());
+            throw new HttpException(503, 'Dịch vụ đánh giá (MongoDB) tạm thời không khả dụng.');
+        }
+    }
+
+    /**
+     * Admin/Staff: Ẩn hàng loạt toàn bộ bình luận tục tĩu/không phù hợp đang hiển thị (REV-11).
+     *
+     * @param mixed $severityInput
+     * @return array<string, mixed>
+     */
+    public function autoHideFlaggedReviews(mixed $severityInput = null): array
+    {
+        $severities = $this->parseSeverities($severityInput);
+
+        try {
+            $this->syncUnmoderatedReviews();
+            $hiddenCount = $this->repository->bulkHideFlagged(!empty($severities) ? $severities : null);
+            $summary = $this->repository->getFlaggedSummary();
+
+            return [
+                'hiddenCount' => $hiddenCount,
+                'appliedSeverities' => !empty($severities) ? $severities : ['HIGH', 'MEDIUM', 'LOW'],
+                'summary' => $summary,
+            ];
+        } catch (\Throwable $e) {
+            Log::error('MongoDB autoHideFlaggedReviews failed: ' . $e->getMessage());
+            throw new HttpException(503, 'Dịch vụ đánh giá (MongoDB) tạm thời không khả dụng.');
+        }
+    }
+
+    /**
+     * Tự động quét bổ sung cho các document cũ chưa có moderation hoặc khác phiên bản từ điển (dictHash).
+     */
+    protected function syncUnmoderatedReviews(): void
+    {
+        $currentDictHash = $this->moderationService->getDictionaryHash();
+        $outdated = $this->repository->findUnmoderated($currentDictHash, 200);
+        foreach ($outdated as $doc) {
+            $reviewId = (string) ($doc['reviewId'] ?? '');
+            if ($reviewId === '') {
+                continue;
+            }
+            $moderation = $this->moderationService->analyze(
+                (string) ($doc['comment'] ?? ''),
+                (array) ($doc['tags'] ?? [])
+            );
+            $updateFields = ['moderation' => $moderation];
+            if ($this->moderationService->shouldAutoHide($moderation) && ($doc['status'] ?? 'VISIBLE') === 'VISIBLE') {
+                $updateFields['status'] = 'HIDDEN';
+            }
+            $this->repository->update($reviewId, $updateFields);
+        }
+    }
+
+    /**
+     * Chuẩn hóa danh sách mức độ vi phạm (hỗ trợ chuỗi "HIGH,MEDIUM" hoặc mảng ['HIGH', 'MEDIUM']).
+     *
+     * @return array<int, string>
+     */
+    protected function parseSeverities(mixed $input): array
+    {
+        if (empty($input)) {
+            return [];
+        }
+
+        $rawList = is_array($input) ? $input : explode(',', (string) $input);
+        $allowed = [
+            ReviewModerationService::SEVERITY_HIGH,
+            ReviewModerationService::SEVERITY_MEDIUM,
+            ReviewModerationService::SEVERITY_LOW,
+        ];
+
+        $result = [];
+        foreach ($rawList as $item) {
+            $val = strtoupper(trim((string) $item));
+            if (in_array($val, $allowed, true)) {
+                $result[] = $val;
+            }
+        }
+
+        return array_values(array_unique($result));
     }
 
     /**

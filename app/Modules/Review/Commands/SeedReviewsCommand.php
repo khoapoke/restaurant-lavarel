@@ -5,17 +5,23 @@ namespace App\Modules\Review\Commands;
 use App\Modules\Auth\Models\Account;
 use App\Modules\Core\Services\MongoClientService;
 use App\Modules\Menu\Models\Dish;
+use App\Modules\Review\Services\ReviewModerationService;
 use App\Modules\Review\Services\ReviewRepository;
 use Illuminate\Console\Command;
 
 class SeedReviewsCommand extends Command
 {
-    protected $signature = 'mongodb:seed-reviews {--fresh : Xóa toàn bộ đánh giá cũ trên MongoDB trước khi tạo dữ liệu mẫu}';
+    protected $signature = 'mongodb:seed-reviews
+        {--fresh : Xóa toàn bộ đánh giá cũ trên MongoDB trước khi tạo dữ liệu mẫu}
+        {--with-flagged : Tạo thêm 2 bình luận mẫu chứa ngôn từ không phù hợp để demo API lọc kiểm duyệt}';
 
     protected $description = 'Tạo dữ liệu mẫu đánh giá món ăn trên MongoDB khớp với các món và tài khoản trong MySQL';
 
-    public function handle(MongoClientService $mongoClient, ReviewRepository $repository): int
-    {
+    public function handle(
+        MongoClientService $mongoClient,
+        ReviewRepository $repository,
+        ReviewModerationService $moderationService
+    ): int {
         $ping = $mongoClient->ping();
         if (!$ping['connected']) {
             $this->error('Không thể kết nối MongoDB: ' . ($ping['error'] ?? 'Unknown error'));
@@ -147,6 +153,29 @@ class SeedReviewsCommand extends Command
             ],
         ];
 
+        if ($this->option('with-flagged')) {
+            $samples[] = [
+                'dish' => $bunCha,
+                'account' => $c3,
+                'rating' => 1,
+                'comment' => 'Quán lừa đảo, phục vụ tệ như rác rưởi, không bao giờ quay lại.',
+                'tags' => ['Thất vọng'],
+                'isVerifiedPurchase' => false,
+                'daysAgo' => 0,
+                'reply' => null,
+            ];
+            $samples[] = [
+                'dish' => $salad,
+                'account' => $c3,
+                'rating' => 1,
+                'comment' => 'Đồ ăn đ.m quá dở, giao hàng lâu vcl.',
+                'tags' => ['Kém'],
+                'isVerifiedPurchase' => false,
+                'daysAgo' => 0,
+                'reply' => null,
+            ];
+        }
+
         $inserted = 0;
         $skipped = 0;
 
@@ -170,6 +199,9 @@ class SeedReviewsCommand extends Command
                 'repliedAt' => now()->toIso8601String(),
             ] : null;
 
+            $moderation = $moderationService->analyze((string) $item['comment'], (array) $item['tags']);
+            $status = $moderationService->shouldAutoHide($moderation) ? 'HIDDEN' : 'VISIBLE';
+
             $repository->create([
                 'dishId' => (int) $dish->ma_mon_an,
                 'dishName' => (string) $dish->ten_mon_an,
@@ -181,7 +213,8 @@ class SeedReviewsCommand extends Command
                 'comment' => (string) $item['comment'],
                 'tags' => $item['tags'],
                 'images' => [],
-                'status' => 'VISIBLE',
+                'status' => $status,
+                'moderation' => $moderation,
                 'adminReply' => $adminReply,
                 'createdAt' => $createdAt,
                 'updatedAt' => $createdAt,
