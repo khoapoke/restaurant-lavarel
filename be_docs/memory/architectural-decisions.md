@@ -461,6 +461,19 @@ Tài liệu này lưu trữ các quyết định về kiến trúc, cấu trúc 
   - **Bảo mật & An toàn:** Validate định dạng 24-hex `ObjectId` trả `404` chuẩn, chống IDOR (`403`), chống đánh giá trùng (`409`), graceful fallback cho public read khi MongoDB tắt và trả `503` cho thao tác ghi.
   - **Đặc tả cho FE & Testing:** Khởi tạo `be_docs/modules/review.md` đầy đủ schema JSON mẫu và `tests/Feature/ReviewModuleTest.php` (4 test cases phủ đủ 9 APIs).
 
+## ADR-032: Đưa Runtime PHP 8.3 + `ext-mongodb` Sang Docker Container `restaurant-app` (Phương Án 1A + 2A)
+- **Ngày quyết định:** 2026-11-24
+- **Bối cảnh:**
+  - Máy phát triển Windows 11 bật **Smart App Control** (`VerifiedAndReputablePolicyState = 1`), khiến hệ điều hành chặn nạp file PECL DLL không có chữ ký số `php_mongodb.dll` với mã lỗi `0xc0e90002` (`An Application Control policy has blocked this file`), gây popup & warning khi chạy `php artisan test` trên Laragon Windows và không thể nạp `MongoDB\Driver\Manager`.
+  - Người dùng muốn giữ nguyên Windows Smart App Control (không tắt bảo mật OS) và vẫn sử dụng chung database MySQL 8.4 trên Laragon (không tạo thêm container MySQL tách rời dữ liệu).
+- **Quyết định kỹ thuật:**
+  - **Tạo mới `docker/php/Dockerfile` & `.dockerignore`:** Build image `php:8.3-cli` (Linux Debian) tích hợp sẵn `ext-mongodb` (qua `pecl install mongodb`), `pdo_mysql`, `pdo_sqlite`, `zip`, `intl`, `bcmath`, `gd`, `exif`, `pcntl` và Composer 2.
+  - **Thêm service `app` (`restaurant-app`, port `8000:8000`) trong `docker-compose.yml`:**
+    - Bind mount trực tiếp `.:/var/www/html` để sửa code trên Windows ăn ngay không cần build lại.
+    - Chạy trực tiếp `php -S 0.0.0.0:8000` (trong `public/` với router `server.php` của Laravel và `PHP_CLI_SERVER_WORKERS=4`) thay vì `php artisan serve` để giữ trọn vẹn các biến môi trường override của Docker (`DB_HOST=host.docker.internal`, `DB_USERNAME=laravel_docker`, `REDIS_HOST=redis`, `NEO4J_HOST=neo4j`, `MEILISEARCH_HOST=http://meilisearch:7700`, `MONGODB_URI=...`).
+    - Không override `DB_CONNECTION`/`DB_DATABASE` trong `docker-compose.yml` để `docker compose exec app php artisan test` vẫn ăn cấu hình SQLite `:memory:` trong `phpunit.xml`.
+  - **Dọn sạch Laragon Windows:** Comment `;extension=mongodb` trong `php.ini` Laragon và xóa `php_mongodb.dll` bị chặn để `php artisan test` trên Windows chạy sạch 100% (0 popup, 0 warning); tạo user MySQL riêng `laravel_docker@'%'` chỉ có quyền trên database `restaurant_laravel`.
+
 
 
 
