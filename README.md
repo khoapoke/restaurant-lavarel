@@ -176,11 +176,36 @@ docker exec redis-server redis-cli ping
 
 ---
 
-### Bước 5: Chạy Migration & Seeder dữ liệu mẫu
-Tạo sạch 14 bảng và nạp đầy đủ dữ liệu kiểm thử (Tài khoản, Danh mục, Món ăn, Bàn ăn, Đơn hàng, Lượt đặt bàn, Chat):
-```bash
-php artisan migrate:fresh --seed
-```
+### Bước 5: Chạy Migration, Seeder & Làm mới đồng bộ 5 CSDL (MySQL, Redis, Meilisearch, Neo4j, MongoDB)
+> [!NOTE]
+> Lệnh `php artisan migrate:fresh --seed` **chỉ xóa và tạo lại các bảng trong MySQL** (`restaurant_laravel`), không tự làm mới 4 CSDL NoSQL chạy độc lập trong Docker. Khi cần làm sạch và đồng bộ lại toàn bộ dữ liệu trên cả 5 CSDL (khuyến nghị chạy qua container `restaurant-app` để dùng sẵn `ext-mongodb`), thực hiện lần lượt bộ lệnh sau:
+
+1. **MySQL** *(xóa sạch, tạo lại 14 bảng và nạp dữ liệu mẫu)*:
+   ```powershell
+   docker compose exec app php artisan migrate:fresh --seed
+   ```
+2. **Redis** *(xóa sạch bộ nhớ đệm & khóa phân tán cũ)*:
+   ```powershell
+   docker compose exec app php artisan cache:clear
+   ```
+3. **Meilisearch** *(xóa chỉ mục cũ và nạp lại toàn bộ món ăn từ MySQL)*:
+   ```powershell
+   docker compose exec app php artisan scout:flush "App\Modules\Menu\Models\Dish"
+   docker compose exec app php artisan scout:import "App\Modules\Menu\Models\Dish"
+   docker compose exec app php artisan scout:sync-index-settings
+   ```
+4. **Neo4j** *(xóa trắng đồ thị cũ và đồng bộ lại `Category`, `Dish`, `Customer`, `Order` từ MySQL)*:
+   ```powershell
+   docker compose exec app php artisan neo4j:sync --fresh
+   ```
+5. **MongoDB** *(xóa trắng đánh giá cũ và seed lại mẫu khớp với ID món/tài khoản MySQL mới)*:
+   ```powershell
+   docker compose exec app php artisan mongodb:seed-reviews --fresh --with-flagged
+   ```
+   *(Bỏ cờ `--with-flagged` nếu chỉ muốn seed 8 đánh giá sạch, không kèm 2 bình luận vi phạm mẫu để demo bộ lọc tục tĩu).*
+
+> [!WARNING]
+> **Lưu ý khi đồng bộ Neo4j:** Trong `database/seeders/RestaurantSeeder.php`, nhóm dữ liệu giao dịch (`OrderSeeder`, `CartSeeder`, `ReservationSeeder`, `ChatSeeder`) có thể đang được comment tắt để giữ DB sạch. Nếu muốn Neo4j có sẵn lịch sử đơn hàng để demo gợi ý món gọi kèm và cá nhân hóa ngay sau khi chạy `migrate:fresh --seed`, hãy mở comment `OrderSeeder` (hoặc tạo một vài đơn hàng hoàn tất) trước khi chạy `neo4j:sync --fresh`.
 
 ---
 
